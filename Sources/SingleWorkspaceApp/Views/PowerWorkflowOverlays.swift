@@ -479,38 +479,44 @@ struct QuickComposeOverlay: View {
     @Bindable var controller: WorkspaceController
     @Environment(\.dream) private var p
 
-    enum ComposeChannel: String, CaseIterable, Identifiable {
-        case outlook = "Email"
-        case teams = "Teams"
-        var id: String { rawValue }
-    }
-
-    enum TeamsComposeMode: String, CaseIterable, Identifiable {
-        case existing = "Existing chat"
-        case newDM = "New DM"
-        var id: String { rawValue }
-    }
-
-    @State private var channel: ComposeChannel = .outlook
-    @State private var teamsMode: TeamsComposeMode = .existing
-    @State private var toField: String = ""
-    @State private var ccField: String = ""
     @State private var showCC: Bool = false
-    @State private var subject: String = ""
-    @State private var bodyText: String = ""
-    @State private var selectedTeamsThreadId: String = ""
-    @State private var teamsDMRecipient: String = ""
+    @State private var forwardTo: String = ""
+    @State private var forwardSubject: String = ""
+    @State private var forwardComment: String = ""
     @FocusState private var toFocused: Bool
     @FocusState private var bodyFocused: Bool
 
     private var isForwardMode: Bool { controller.forwardSourceThread != nil }
+    private var draft: ComposeDraft { controller.composeDraft }
 
     private var teamsTargets: [InboxRowSummary] {
         controller.allWorkRows.filter { $0.source == .teams }
     }
 
+    private var activeToBinding: Binding<String> {
+        isForwardMode ? $forwardTo : $controller.composeDraft.to
+    }
+
+    private var activeSubjectBinding: Binding<String> {
+        isForwardMode ? $forwardSubject : $controller.composeDraft.subject
+    }
+
+    private var activeBodyBinding: Binding<String> {
+        isForwardMode ? $forwardComment : $controller.composeDraft.body
+    }
+
+    private var activeToText: String { isForwardMode ? forwardTo : draft.to }
+    private var activeBodyText: String { isForwardMode ? forwardComment : draft.body }
+
     private var contactSuggestions: [ColleagueContact] {
-        let activeInput = (channel == .teams && teamsMode == .newDM) ? teamsDMRecipient : toField
+        let activeInput: String
+        if isForwardMode {
+            activeInput = forwardTo
+        } else if draft.channel == .teams && draft.teamsMode == .newDM {
+            activeInput = draft.teamsDMRecipient
+        } else {
+            activeInput = draft.to
+        }
         let q = activeInput.split(separator: ",").last.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
         guard !q.isEmpty, !q.contains("@") else { return [] }
         return controller.knownContacts.filter {
@@ -533,10 +539,10 @@ struct QuickComposeOverlay: View {
 
                     if !isForwardMode {
                         HStack(spacing: 2) {
-                            ForEach(ComposeChannel.allCases) { ch in
-                                let active = channel == ch
+                            ForEach(ComposeDraft.Channel.allCases) { ch in
+                                let active = draft.channel == ch
                                 Button {
-                                    channel = ch
+                                    controller.composeDraft.channel = ch
                                 } label: {
                                     HStack(spacing: 5) {
                                         SourceTile(source: ch == .outlook ? .outlook : .teams, size: 13)
@@ -569,25 +575,25 @@ struct QuickComposeOverlay: View {
                 .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    if channel == .outlook {
+                    if isForwardMode || draft.channel == .outlook {
                         // To row + CC toggle
                         HStack(spacing: 8) {
                             Text("To")
                                 .font(DreamFont.sans(12, weight: .medium))
                                 .foregroundStyle(p.faint)
                                 .frame(width: 48, alignment: .leading)
-                            TextField("name@company.com (comma-separated)", text: $toField)
+                            TextField("name@company.com (comma-separated)", text: activeToBinding)
                                 .textFieldStyle(.plain)
                                 .font(DreamFont.sans(13))
                                 .foregroundStyle(p.text)
                                 .focused($toFocused)
-                                .onChange(of: toField) { _, val in
+                                .onChange(of: activeToText) { _, val in
                                     let token = val.split(separator: ",").last.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
                                     if token.count >= 2 && !token.contains("@") {
                                         controller.searchComposeContacts(query: token)
                                     }
                                 }
-                            if !showCC {
+                            if !isForwardMode && !showCC {
                                 Button("CC") { showCC = true }
                                     .font(DreamFont.sans(11.5))
                                     .foregroundStyle(p.faint)
@@ -620,13 +626,13 @@ struct QuickComposeOverlay: View {
                             .frame(height: 24)
                         }
 
-                        if showCC {
+                        if !isForwardMode && showCC {
                             HStack(spacing: 8) {
                                 Text("CC")
                                     .font(DreamFont.sans(12, weight: .medium))
                                     .foregroundStyle(p.faint)
                                     .frame(width: 48, alignment: .leading)
-                                TextField("Optional CC email addresses", text: $ccField)
+                                TextField("Optional CC email addresses", text: $controller.composeDraft.cc)
                                     .textFieldStyle(.plain)
                                     .font(DreamFont.sans(13))
                                     .foregroundStyle(p.text)
@@ -640,10 +646,11 @@ struct QuickComposeOverlay: View {
                                 .font(DreamFont.sans(12, weight: .medium))
                                 .foregroundStyle(p.faint)
                                 .frame(width: 48, alignment: .leading)
-                            TextField("Subject", text: $subject)
+                            TextField("Subject", text: activeSubjectBinding)
                                 .textFieldStyle(.plain)
                                 .font(DreamFont.sans(13, weight: .medium))
                                 .foregroundStyle(p.text)
+                                .disabled(isForwardMode)
                         }
                         .padding(.vertical, 6)
                         .overlay(alignment: .bottom) { Rectangle().fill(p.lineSubtle).frame(height: 1) }
@@ -655,12 +662,12 @@ struct QuickComposeOverlay: View {
                                 .foregroundStyle(p.faint)
                                 .frame(width: 36, alignment: .leading)
 
-                            if teamsMode == .newDM {
-                                TextField("colleague@company.com", text: $teamsDMRecipient)
+                            if draft.teamsMode == .newDM {
+                                TextField("colleague@company.com", text: $controller.composeDraft.teamsDMRecipient)
                                     .textFieldStyle(.plain)
                                     .font(DreamFont.sans(13))
                                     .foregroundStyle(p.text)
-                                    .onChange(of: teamsDMRecipient) { _, val in
+                                    .onChange(of: draft.teamsDMRecipient) { _, val in
                                         let token = val.trimmingCharacters(in: .whitespaces)
                                         if token.count >= 2 && !token.contains("@") {
                                             controller.searchComposeContacts(query: token)
@@ -672,7 +679,7 @@ struct QuickComposeOverlay: View {
                                     .foregroundStyle(p.faint)
                                 Spacer()
                             } else {
-                                Picker("", selection: $selectedTeamsThreadId) {
+                                Picker("", selection: $controller.composeDraft.teamsThreadId) {
                                     ForEach(teamsTargets) { row in
                                         Text(row.channelOrWorkspace ?? row.senderName).tag(row.id)
                                     }
@@ -682,9 +689,9 @@ struct QuickComposeOverlay: View {
                             }
 
                             HStack(spacing: 2) {
-                                ForEach(TeamsComposeMode.allCases) { m in
-                                    let active = teamsMode == m
-                                    Button(m.rawValue) { teamsMode = m }
+                                ForEach(ComposeDraft.TeamsMode.allCases) { m in
+                                    let active = draft.teamsMode == m
+                                    Button(m.rawValue) { controller.composeDraft.teamsMode = m }
                                         .font(DreamFont.sans(10.5, weight: active ? .medium : .regular))
                                         .foregroundStyle(active ? p.text : p.dim)
                                         .padding(.horizontal, 7)
@@ -701,12 +708,12 @@ struct QuickComposeOverlay: View {
                         .padding(.vertical, 6)
                         .overlay(alignment: .bottom) { Rectangle().fill(p.lineSubtle).frame(height: 1) }
 
-                        if teamsMode == .newDM && !contactSuggestions.isEmpty {
+                        if draft.teamsMode == .newDM && !contactSuggestions.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 6) {
                                     ForEach(contactSuggestions) { person in
                                         Button {
-                                            teamsDMRecipient = person.email
+                                            controller.composeDraft.teamsDMRecipient = person.email
                                         } label: {
                                             Text("\(person.name) · \(person.email)")
                                                 .font(DreamFont.sans(11))
@@ -726,7 +733,7 @@ struct QuickComposeOverlay: View {
                     }
 
                     ZStack(alignment: .topLeading) {
-                        TextEditor(text: $bodyText)
+                        TextEditor(text: activeBodyBinding)
                             .font(DreamFont.sans(13.5))
                             .foregroundStyle(p.text)
                             .scrollContentBackground(.hidden)
@@ -734,8 +741,8 @@ struct QuickComposeOverlay: View {
                             .frame(height: 168)
                             .padding(8)
 
-                        if bodyText.isEmpty {
-                            Text(channel == .outlook ? "Write your email…" : "Write a Teams message…")
+                        if activeBodyText.isEmpty {
+                            Text(isForwardMode ? "Optional note to include…" : (draft.channel == .outlook ? "Write your email…" : "Write a Teams message…"))
                                 .font(DreamFont.sans(13.5))
                                 .foregroundStyle(p.faint)
                                 .padding(.horizontal, 13)
@@ -764,19 +771,27 @@ struct QuickComposeOverlay: View {
                         let canSend: Bool = {
                             guard controller.m365Auth.signedIn else { return false }
                             if isForwardMode {
-                                return toField.contains("@")
+                                return forwardTo.contains("@")
                             }
-                            guard !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            guard !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                                 return false
                             }
-                            if channel == .outlook {
-                                return toField.contains("@")
+                            if draft.channel == .outlook {
+                                return draft.to.contains("@")
                             }
-                            if teamsMode == .newDM {
-                                return teamsDMRecipient.contains("@")
+                            if draft.teamsMode == .newDM {
+                                return draft.teamsDMRecipient.contains("@")
                             }
-                            return !selectedTeamsThreadId.isEmpty && !controller.isSending(threadId: selectedTeamsThreadId)
+                            return !draft.teamsThreadId.isEmpty && !controller.isSending(threadId: draft.teamsThreadId)
                         }()
+
+                        if !isForwardMode && !draft.isEmpty {
+                            Button("Discard") { controller.discardComposeDraft() }
+                                .font(DreamFont.sans(12))
+                                .foregroundStyle(p.dim)
+                                .buttonStyle(DreamPressButtonStyle())
+                                .help("Delete this draft. Esc keeps it")
+                        }
 
                         Button {
                             sendAction()
@@ -806,62 +821,49 @@ struct QuickComposeOverlay: View {
         }
         .onAppear {
             if let fwd = controller.forwardSourceThread {
-                channel = .outlook
                 let rawSubj = fwd.summary.title
-                subject = rawSubj.lowercased().hasPrefix("fwd:") ? rawSubj : "Fwd: \(rawSubj)"
+                forwardSubject = rawSubj.lowercased().hasPrefix("fwd:") ? rawSubj : "Fwd: \(rawSubj)"
+                forwardTo = ""
+                forwardComment = ""
                 toFocused = true
                 bodyFocused = false
             } else {
-                if controller.destination == .teams {
-                    channel = .teams
+                if !teamsTargets.contains(where: { $0.id == draft.teamsThreadId }) {
+                    // Never point a written draft at someone else: if its chat is gone, the user picks again.
+                    controller.composeDraft.teamsThreadId = draft.isEmpty ? (teamsTargets.first?.id ?? "") : ""
                 }
-                selectedTeamsThreadId = teamsTargets.first?.id ?? ""
-                toFocused = (channel == .outlook)
-                bodyFocused = (channel == .teams)
+                showCC = !draft.cc.isEmpty
+                toFocused = (draft.channel == .outlook && draft.to.isEmpty)
+                bodyFocused = !toFocused
             }
         }
     }
 
     private func applyContact(_ person: ColleagueContact) {
-        var parts = toField.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
-        if !parts.isEmpty { parts.removeLast() }
-        parts.append(person.email)
-        toField = parts.joined(separator: ", ")
+        if isForwardMode {
+            var parts = forwardTo.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
+            if !parts.isEmpty { parts.removeLast() }
+            parts.append(person.email)
+            forwardTo = parts.joined(separator: ", ")
+        } else {
+            var parts = draft.to.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
+            if !parts.isEmpty { parts.removeLast() }
+            parts.append(person.email)
+            controller.composeDraft.to = parts.joined(separator: ", ")
+        }
     }
 
     private func sendAction() {
-        let trimmedBody = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
         if let fwd = controller.forwardSourceThread {
-            let toList = toField.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
+            let trimmedBody = forwardComment.trimmingCharacters(in: .whitespacesAndNewlines)
+            let toList = forwardTo.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             controller.closeCompose()
             Task {
                 await controller.forwardOutlookEmail(sourceThread: fwd, to: toList, comment: trimmedBody)
             }
             return
         }
-        guard !trimmedBody.isEmpty else { return }
-        if channel == .outlook {
-            let toList = toField.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
-            let ccList = ccField.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
-            let subj = subject
-            controller.closeCompose()
-            Task {
-                await controller.sendNewOutlookEmail(to: toList, cc: ccList, subject: subj, body: trimmedBody)
-            }
-        } else if teamsMode == .newDM {
-            let email = teamsDMRecipient.trimmingCharacters(in: .whitespacesAndNewlines)
-            let matchedName = controller.knownContacts.first(where: { $0.email.caseInsensitiveCompare(email) == .orderedSame })?.name ?? email
-            controller.closeCompose()
-            Task {
-                await controller.sendNewTeamsDM(recipientEmail: email, recipientName: matchedName, text: trimmedBody)
-            }
-        } else if !selectedTeamsThreadId.isEmpty {
-            let targetId = selectedTeamsThreadId
-            controller.closeCompose()
-            Task {
-                await controller.sendComposedTeamsMessage(threadId: targetId, text: trimmedBody)
-            }
-        }
+        Task { await controller.sendComposeDraft() }
     }
 }
 

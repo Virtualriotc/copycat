@@ -153,7 +153,14 @@ public enum SmartLabelEngine {
 public actor OutboxEngine {
     private let database: LocalDatabase
     private let graceIntervalSeconds: Double
-    private var pendingTasks: [String: Task<Void, Never>] = [:]
+    private var pending: [String: PendingDelivery] = [:]
+
+    private struct PendingDelivery {
+        let action: OutboxAction
+        let performDelivery: @Sendable (OutboxAction) async -> ExternalDeliveryResult
+        let onResult: @Sendable (OutboxAction, ExternalDeliveryResult) async -> Void
+        var countdown: Task<Void, Never>?
+    }
 
     public init(database: LocalDatabase, graceIntervalSeconds: Double = 5.0) {
         self.database = database
@@ -182,53 +189,78 @@ public actor OutboxEngine {
         )
         try await database.saveOutboxAction(action)
 
-        let delayNs = UInt64(max(0, graceIntervalSeconds) * 1_000_000_000)
-        let db = self.database
-        let task = Task {
-            do {
-                try await Task.sleep(nanoseconds: delayNs)
-                guard !Task.isCancelled else { return }
-                // Atomically remove from pendingTasks BEFORE dispatch begins so late cancel() returns false
-                guard self.claimForDispatch(actionId: action.id) else { return }
-
-                let delivery = await performDelivery(action)
-                var completed = action
-                completed.status = delivery.delivered ? .dispatched : .failed
-                try? await db.updateOutboxStatus(id: action.id, status: completed.status)
-
-                if delivery.delivered, let originalDraft, !originalDraft.isEmpty {
-                    let ratio = TriageEngine.editRatio(draft: originalDraft, sent: body)
-                    let diff = StyleMemoryEntry(
-                        channel: targetLabel,
-                        dayLabel: "Today",
-                        summary: TriageEngine.describeEdit(ratio: ratio),
-                        draftedText: originalDraft,
-                        sentText: body,
-                        editRatio: ratio
-                    )
-                    try? await db.saveStyleDiff(diff)
-                }
-                await onResult(completed, delivery)
-            } catch {
-                // Cancelled during Undo window — nothing sent
-            }
-        }
-        pendingTasks[action.id] = task
+        pending[action.id] = PendingDelivery(action: action, performDelivery: performDelivery, onResult: onResult)
+        startCountdown(actionId: action.id)
         return action
     }
 
-    private func claimForDispatch(actionId: String) -> Bool {
-        pendingTasks.removeValue(forKey: actionId) != nil
+    private func startCountdown(actionId: String) {
+        let delayNs = UInt64(max(0, graceIntervalSeconds) * 1_000_000_000)
+        pending[actionId]?.countdown?.cancel()
+        pending[actionId]?.countdown = Task {
+            try? await Task.sleep(nanoseconds: delayNs)
+            // Cancelled by Undo or by a pause while quitting — nothing sent
+            guard !Task.isCancelled else { return }
+            await deliver(actionId: actionId)
+        }
+    }
+
+    private func deliver(actionId: String) async {
+        // Claim it BEFORE delivery begins, so a late cancel() returns false
+        guard let item = pending.removeValue(forKey: actionId) else { return }
+        let action = item.action
+        try? await database.updateOutboxStatus(id: action.id, status: .sending)
+
+        let delivery = await item.performDelivery(action)
+        var completed = action
+        completed.status = delivery.delivered ? .dispatched : .failed
+        try? await database.updateOutboxStatus(id: action.id, status: completed.status)
+
+        if delivery.delivered, let originalDraft = action.originalDraft, !originalDraft.isEmpty {
+            let ratio = TriageEngine.editRatio(draft: originalDraft, sent: action.body)
+            let diff = StyleMemoryEntry(
+                channel: action.targetLabel,
+                dayLabel: "Today",
+                summary: TriageEngine.describeEdit(ratio: ratio),
+                draftedText: originalDraft,
+                sentText: action.body,
+                editRatio: ratio
+            )
+            try? await database.saveStyleDiff(diff)
+        }
+        await item.onResult(completed, delivery)
+    }
+
+    /// Pauses every countdown and returns the messages still waiting, so nothing goes out while the user decides.
+    public func pauseAll() -> [OutboxAction] {
+        for id in pending.keys {
+            pending[id]?.countdown?.cancel()
+            pending[id]?.countdown = nil
+        }
+        return pending.values.map(\.action).sorted { $0.enqueuedAt < $1.enqueuedAt }
+    }
+
+    /// Restarts paused countdowns with a full undo window.
+    public func resumeAll() {
+        for (id, item) in pending where item.countdown == nil {
+            startCountdown(actionId: id)
+        }
+    }
+
+    /// Skips the rest of the countdown. Returns once delivery has finished.
+    public func sendNow(actionId: String) async {
+        pending[actionId]?.countdown?.cancel()
+        await deliver(actionId: actionId)
     }
 
     public func cancel(actionId: String) async -> Bool {
-        guard let task = pendingTasks.removeValue(forKey: actionId) else { return false }
-        task.cancel()
+        guard let item = pending.removeValue(forKey: actionId) else { return false }
+        item.countdown?.cancel()
         try? await database.updateOutboxStatus(id: actionId, status: .cancelled)
         return true
     }
 
     public func pendingCount() -> Int {
-        pendingTasks.count
+        pending.count
     }
 }

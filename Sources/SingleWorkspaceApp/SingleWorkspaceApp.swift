@@ -6,6 +6,45 @@ import SwiftUI
 final class CopycatAppDelegate: NSObject, NSApplicationDelegate {
     static var openMainWindowHandler: (@MainActor () -> Void)?
     static var onAppTerminateHandler: (@MainActor () -> Void)?
+    static weak var controller: WorkspaceController?
+    private var isPreparingToQuit = false
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NotificationBridge.shared.startReceivingActions()
+    }
+
+    /// Saves drafts, and never lets a message that is still in its undo window disappear with the app.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let controller = Self.controller else { return .terminateNow }
+        guard !isPreparingToQuit else { return .terminateLater }
+        isPreparingToQuit = true
+        Task {
+            let canQuit = await controller.prepareToQuit(ask: Self.askAboutUnsentMessages)
+            isPreparingToQuit = false
+            sender.reply(toApplicationShouldTerminate: canQuit)
+            if !canQuit { showMainWindow() }
+        }
+        return .terminateLater
+    }
+
+    private static func askAboutUnsentMessages(_ recipients: [String]) -> QuitChoice {
+        let alert = NSAlert()
+        alert.messageText = recipients.count == 1
+            ? "Your message to \(recipients[0]) hasn't been sent yet"
+            : "\(recipients.count) messages haven't been sent yet"
+        alert.informativeText = recipients.count == 1
+            ? "Send now, or keep it as a draft for the next time you open Copycat?"
+            : "Send them now, or keep them as drafts for the next time you open Copycat?"
+        alert.addButton(withTitle: "Send and Quit")
+        alert.addButton(withTitle: recipients.count == 1 ? "Keep as Draft" : "Keep as Drafts")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .sendNow
+        case .alertSecondButtonReturn: return .keepAsDrafts
+        default: return .stay
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -23,15 +62,17 @@ final class CopycatAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            if let existing = NSApp.windows.first(where: { $0.canBecomeMain }) {
-                existing.makeKeyAndOrderFront(nil)
-            } else {
-                Self.openMainWindowHandler?()
-            }
-        }
+        if !flag { showMainWindow() }
         NSApp.activate(ignoringOtherApps: true)
         return true
+    }
+
+    private func showMainWindow() {
+        if let existing = NSApp.windows.first(where: { $0.canBecomeMain }) {
+            existing.makeKeyAndOrderFront(nil)
+        } else {
+            Self.openMainWindowHandler?()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -53,6 +94,7 @@ private struct MenuBarLabelView: View {
             }
         }
         .task {
+            CopycatAppDelegate.controller = controller
             CopycatAppDelegate.openMainWindowHandler = {
                 openWindow(id: "main")
                 NSApp.activate(ignoringOtherApps: true)

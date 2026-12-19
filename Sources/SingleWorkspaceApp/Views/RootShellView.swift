@@ -138,7 +138,7 @@ struct RootShellView: View {
                 VStack {
                     Spacer()
                     SonnerToastPill(toast: toast) {
-                        Task { await controller.undoLastAction() }
+                        Task { await controller.undoFromToast(toast) }
                     }
                     .padding(.bottom, 22)
                 }
@@ -198,6 +198,7 @@ struct RootShellView: View {
         }
         .task {
             if enableLiveServices {
+                CopycatAppDelegate.controller = controller
                 await controller.bootstrap()
             }
         }

@@ -82,6 +82,9 @@ struct ThreadDetailView: View {
         }
         .onChange(of: composerFocused) { _, focused in
             controller.composerExpanded = focused
+            if focused {
+                Task { await controller.markShownThreadRead(thread.id) }
+            }
         }
         .onChange(of: thread.id) { _, _ in
             isEditingWorktreeComment = false

@@ -37,6 +37,7 @@ public actor LocalDatabase {
     private let connection: SQLiteHandle
     private var db: OpaquePointer? { connection.raw }
     public let path: String
+    private var lastDraftRevision = 0
 
     public init(path: String? = nil) throws {
         if let path {
@@ -195,6 +196,11 @@ public actor LocalDatabase {
             enqueued_at REAL NOT NULL,
             dispatch_after REAL NOT NULL,
             status TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS unsent_drafts (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            json TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS triage_rules (
@@ -1141,6 +1147,42 @@ public actor LocalDatabase {
         bindText(stmt, 1, status.rawValue)
         bindText(stmt, 2, id)
         _ = sqlite3_step(stmt)
+    }
+
+    public func outboxStatus(id: String) -> OutboxAction.Status? {
+        guard let db else { return nil }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "SELECT status FROM outbox_actions WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+        bindText(stmt, 1, id)
+        guard sqlite3_step(stmt) == SQLITE_ROW, let ptr = sqlite3_column_text(stmt, 0) else { return nil }
+        return OutboxAction.Status(rawValue: String(cString: ptr))
+    }
+
+    // MARK: - Unsent Drafts
+
+    /// Saves are numbered so that a slow older one can never replace a newer one.
+    public func saveUnsentDrafts(json: String, revision: Int) throws {
+        guard let db, revision > lastDraftRevision else { return }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO unsent_drafts (id, json) VALUES (1, ?);", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw DatabaseError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        bindText(stmt, 1, json)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw DatabaseError.executeFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        lastDraftRevision = revision
+    }
+
+    public func loadUnsentDrafts() -> String? {
+        guard let db else { return nil }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "SELECT json FROM unsent_drafts WHERE id = 1;", -1, &stmt, nil) == SQLITE_OK,
+              sqlite3_step(stmt) == SQLITE_ROW, let ptr = sqlite3_column_text(stmt, 0) else { return nil }
+        return String(cString: ptr)
     }
 
     // MARK: - Triage Rules & Style Diffs

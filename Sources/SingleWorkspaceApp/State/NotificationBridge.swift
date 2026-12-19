@@ -12,10 +12,74 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
 
     private let isBundledApp: Bool = Bundle.main.bundleURL.pathExtension == "app"
     private var configured = false
-    var onOpenThread: ((String) -> Void)?
+    /// Set once the inbox is loaded. Anything chosen earlier, like the click that launched Copycat, waits for it.
+    var onAction: ((NotificationAction, String) -> Void)? {
+        didSet {
+            guard let onAction else { return }
+            let waiting = waitingActions
+            waitingActions = []
+            for (action, threadId) in waiting { onAction(action, threadId) }
+        }
+    }
+    private var waitingActions: [(NotificationAction, String)] = []
 
     private override init() {
         super.init()
+    }
+
+    /// Must run before launch finishes, or macOS drops the click or reply that launched Copycat.
+    func startReceivingActions() {
+        guard isBundledApp else { return }
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.setNotificationCategories(NotificationAction.categories)
+    }
+
+    func receive(_ action: NotificationAction, threadId: String) {
+        if let onAction {
+            onAction(action, threadId)
+        } else {
+            waitingActions.append((action, threadId))
+        }
+    }
+
+    private var isFrontmost: Bool {
+        NSApp.isActive && NSApp.windows.contains { $0.isVisible && $0.isKeyWindow }
+    }
+
+    /// Shows the undo window of a reply sent from a notification, when the app itself isn't in view.
+    func postSending(to recipient: String, threadId: String, actionId: String) {
+        guard isBundledApp, !isFrontmost else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Sending to \(recipient)"
+        content.body = "Undo within 5 seconds to keep it as a draft."
+        content.categoryIdentifier = NotificationAction.sendingCategory
+        content.userInfo = ["threadId": threadId, "sendActionId": actionId]
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: Self.sendingId(actionId), content: content, trigger: nil)
+        )
+    }
+
+    func removeSending(actionId: String) {
+        guard isBundledApp else { return }
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.sendingId(actionId)])
+    }
+
+    private static func sendingId(_ actionId: String) -> String { "copycat-sending-\(actionId)" }
+
+    /// A failed message must not go unnoticed because the user is in another app.
+    /// Keeps the user's private reply text out of lock-screen / Notification Center banners.
+    func postNotSent(to recipient: String, reason: String, threadId: String) {
+        guard isBundledApp, !isFrontmost else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Not sent to \(recipient)"
+        content.subtitle = reason
+        content.body = "Kept as a draft — click to open in Copycat."
+        content.sound = .default
+        content.userInfo = ["threadId": threadId]
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "copycat-not-sent-\(UUID().uuidString)", content: content, trigger: nil)
+        )
     }
 
     func configureIfBundled() {
@@ -23,6 +87,7 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         configured = true
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        center.setNotificationCategories(NotificationAction.categories)
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
@@ -57,6 +122,7 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
 
     private func post(_ row: InboxRowSummary) {
         let content = UNMutableNotificationContent()
+        if row.source != .orca { content.categoryIdentifier = NotificationAction.messageCategory }
         if row.source == .orca {
             content.title = "\(row.projectName ?? "Orca") · \(row.title)"
             content.subtitle = row.agentState == .blocked ? "Agent needs approval" : "Agent awaiting your reply"
@@ -80,19 +146,28 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let threadId = response.notification.request.content.userInfo["threadId"] as? String
+        let userInfo = response.notification.request.content.userInfo
+        let threadId = userInfo["threadId"] as? String
+        let action = NotificationAction(
+            identifier: response.actionIdentifier,
+            typedText: (response as? UNTextInputNotificationResponse)?.userText,
+            sendActionId: userInfo["sendActionId"] as? String
+        )
         completionHandler()
+        guard let action else { return }
         Task { @MainActor in
-            NSApp.activate(ignoringOtherApps: true)
-            if let existing = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }) {
-                existing.makeKeyAndOrderFront(nil)
-            } else if let openMain = CopycatAppDelegate.openMainWindowHandler {
-                openMain()
-            } else {
-                NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
+            if action.bringsAppForward {
+                NSApp.activate(ignoringOtherApps: true)
+                if let existing = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }) {
+                    existing.makeKeyAndOrderFront(nil)
+                } else if let openMain = CopycatAppDelegate.openMainWindowHandler {
+                    openMain()
+                } else {
+                    NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
+                }
             }
             if let threadId {
-                self.onOpenThread?(threadId)
+                self.receive(action, threadId: threadId)
             }
         }
     }
