@@ -103,7 +103,12 @@ public final class WorkspaceController {
     public var destination: SidebarDestination = .inbox
     public var inboxGroupingMode: InboxGroupingMode = .bySource
     public var sidebarCollapsed: Bool = false
-    public var themeMode: ThemeMode = .light
+    public var themeMode: ThemeMode = .light {
+        didSet {
+            if !inMemoryMode { UserDefaults.standard.set(themeMode.rawValue, forKey: Self.themeModeKey) }
+        }
+    }
+    private static let themeModeKey = "sw.themeMode"
     public var showOnboarding: Bool = false
     public var showShortcutsOverlay: Bool = false
 
@@ -115,6 +120,8 @@ public final class WorkspaceController {
     public var foldersSectionExpanded: Bool = true
     public var isCreatingFolderInline: Bool = false
     public var newFolderNameInput: String = ""
+    var renamingFolderId: String? = nil
+    var renameFolderDraft: String = ""
     public var quickLabelTargetRow: InboxRowSummary? = nil
     public var quickLabelSelectedIndex: Int = 0
     public var snoozeTargetRow: InboxRowSummary? = nil
@@ -170,6 +177,7 @@ public final class WorkspaceController {
     public var activeWorktreeDiff: OrcaWorktreeDiffSnapshot? = nil
     public var selectedDiffFilePath: String? = nil
     public var isLoadingWorktreeDiff: Bool = false
+    public private(set) var syncOutcomes: [SourceKind: SourceSyncOutcome] = [:]
     public var sendingThreadIds: Set<String> = []
 
     public func isSending(threadId: String) -> Bool {
@@ -305,9 +313,9 @@ public final class WorkspaceController {
     private var unsentDrafts: [String: String] = [:]
     private var undoStack: [UndoEntry] = []
     private var knownNotifiedRowStamps: [String: Double] = [:]
-    private var didSeedNotificationBaseline: Bool = false
+    /// When each source started being watched. Only messages newer than this can alert.
+    private var alertsLiveSince: [SourceKind: Date] = [:]
     private var didBootstrap: Bool = false
-    private let bootDate: Date = Date()
 
     private var toastDismissTask: Task<Void, Never>?
     private var hudDismissTask: Task<Void, Never>?
@@ -337,6 +345,9 @@ public final class WorkspaceController {
         self.m365MCP = M365MCPClient(autoDiscoverLocalMCP: !inMemory)
         self.connectorRegistry = ConnectorRegistry(database: db)
         self.outboxEngine = OutboxEngine(database: db, graceIntervalSeconds: 5.0)
+        if !inMemory, let saved = UserDefaults.standard.string(forKey: Self.themeModeKey).flatMap(ThemeMode.init) {
+            self.themeMode = saved
+        }
     }
 
     public func bootstrap() async {
@@ -382,23 +393,26 @@ public final class WorkspaceController {
 
         await orcaTask.value
 
-        // Seed Orca + local rows immediately, then wait for initial M365 sync before enabling live alerts
+        // Seed Orca + local rows immediately; M365 sources become live only after initial sync finishes
         // so first-sync arrivals never spam old unread messages, while all subsequent new arrivals DO notify.
         for r in allWorkRows {
             knownNotifiedRowStamps[r.id] = r.updatedAt.timeIntervalSince1970
+        }
+        let baselineDate = Date()
+        for source in Set(allWorkRows.map(\.source)).union([.orca]) {
+            alertsLiveSince[source] = baselineDate
         }
         NotificationBridge.shared.updateDockBadge(count: needsYouCount, enabled: dockBadgeEnabled)
 
         Task { [weak self] in
             await m365Task.value
             guard let self, !self.inMemoryMode else { return }
-            for r in self.allWorkRows {
-                self.knownNotifiedRowStamps[r.id] = max(
-                    self.knownNotifiedRowStamps[r.id] ?? 0,
-                    r.updatedAt.timeIntervalSince1970
-                )
+            // Signed in with an empty inbox: the very first message should still alert.
+            if self.m365Auth.signedIn {
+                for source in [SourceKind.teams, .outlook] where self.alertsLiveSince[source] == nil {
+                    self.alertsLiveSince[source] = Date()
+                }
             }
-            self.didSeedNotificationBaseline = true
             NotificationBridge.shared.updateDockBadge(count: self.needsYouCount, enabled: self.dockBadgeEnabled)
             let completed = UserDefaults.standard.bool(forKey: Self.onboardingCompletedKey)
             if !completed && !self.m365Auth.signedIn && !self.orcaRuntimeConnected {
@@ -1363,7 +1377,7 @@ public final class WorkspaceController {
 
         NotificationBridge.shared.updateDockBadge(count: needsYouCount, enabled: dockBadgeEnabled)
 
-        if didSeedNotificationBaseline && !inMemoryMode {
+        if !alertsLiveSince.isEmpty && !inMemoryMode {
             notifyNewHighSignalRows(fetchedAll)
         }
 
@@ -1372,27 +1386,8 @@ public final class WorkspaceController {
     }
 
     private func notifyNewHighSignalRows(_ rows: [InboxRowSummary]) {
-        let freshArrivalCutoff = bootDate.addingTimeInterval(-300)
-        for row in rows {
-            let stamp = row.updatedAt.timeIntervalSince1970
-            let prev = knownNotifiedRowStamps[row.id]
-            knownNotifiedRowStamps[row.id] = max(prev ?? 0, stamp)
-
-            let isGenuineNewArrival: Bool
-            if let prev {
-                isGenuineNewArrival = stamp > prev + 1.0
-            } else {
-                // Brand-new Outlook email ID, new Teams chat, or newly spawned blocked Orca agent
-                isGenuineNewArrival = row.updatedAt > freshArrivalCutoff
-            }
-            guard isGenuineNewArrival else { continue }
-
-            let isHighSignal = (row.bucket == .needsYou && row.replyState == .needsYourReply && row.isUnread)
-                || (row.source == .orca && row.agentState == .blocked)
-            if isHighSignal {
-                NotificationBridge.shared.postHighSignalAlert(for: row, enabled: notificationsEnabled)
-            }
-        }
+        let important = AlertPolicy.rowsToAlert(rows, seen: &knownNotifiedRowStamps, liveSince: &alertsLiveSince)
+        NotificationBridge.shared.postHighSignalAlerts(for: important, enabled: notificationsEnabled)
     }
 
     public func applyLocalFilter() {
@@ -2438,6 +2433,7 @@ public final class WorkspaceController {
     public func syncOrcaLive(silent: Bool = false) async {
         let snapshot = await orcaBridge.discoverLiveSnapshot()
         orcaRuntimeConnected = snapshot.runtimeRunning
+        syncOutcomes[.orca] = snapshot.runtimeRunning ? .updated : (snapshot.cliAvailable ? .notRunning : .notConnected)
 
         if snapshot.projects != orcaProjects {
             orcaProjects = snapshot.projects
@@ -2741,6 +2737,11 @@ public final class WorkspaceController {
     ) async {
         closeNewAgentModal()
         closeAgentHandoff()
+        let displaySlug = OrcaBridge.sanitizeWorktreeSlug(name)
+        let label = displaySlug.isEmpty ? name.trimmingCharacters(in: .whitespacesAndNewlines) : displaySlug
+        if !label.isEmpty {
+            showToast(ToastPayload(message: "Creating worktree \"\(label)\"… this can take a minute"))
+        }
         let created = await orcaBridge.createWorktreeAgent(
             repoId: repoId,
             name: name,
@@ -2877,17 +2878,15 @@ public final class WorkspaceController {
                 self.isOAuthModalVisible = false
                 self.pendingOAuthURL = nil
                 self.showToast(ToastPayload(message: "Signed in as \(profile.displayName) — syncing Teams & Outlook…"))
-                // Re-seed notification baseline across the first post-sign-in sync so initial history doesn't burst alerts.
-                let wasSeeded = self.didSeedNotificationBaseline
-                self.didSeedNotificationBaseline = false
+                // Reset M365 alert baseline so the first post-sign-in sync records history quietly without bursting alerts.
+                self.alertsLiveSince[.teams] = nil
+                self.alertsLiveSince[.outlook] = nil
                 await self.syncM365(silent: false)
-                for r in self.allWorkRows {
-                    self.knownNotifiedRowStamps[r.id] = max(
-                        self.knownNotifiedRowStamps[r.id] ?? 0,
-                        r.updatedAt.timeIntervalSince1970
-                    )
+                if self.m365Auth.signedIn {
+                    for source in [SourceKind.teams, .outlook] where self.alertsLiveSince[source] == nil {
+                        self.alertsLiveSince[source] = Date()
+                    }
                 }
-                self.didSeedNotificationBaseline = wasSeeded || true
             } catch is CancellationError {
                 self.isSigningInM365 = false
                 self.isOAuthModalVisible = false
@@ -2940,6 +2939,10 @@ public final class WorkspaceController {
         subscribedChannelIds = []
         outlookMailFolders = []
         pendingRemovedThreadIds = []
+        alertsLiveSince[.teams] = nil
+        alertsLiveSince[.outlook] = nil
+        syncOutcomes[.teams] = .notConnected
+        syncOutcomes[.outlook] = .notConnected
         knownNotifiedRowStamps = knownNotifiedRowStamps.filter { !$0.key.hasPrefix("teams-") && !$0.key.hasPrefix("outlook-") }
         m365Auth = await m365MCP.authStatus()
         await connectorRegistry.updateHealth(ConnectorHealth(
@@ -2952,83 +2955,115 @@ public final class WorkspaceController {
         await reloadAll()
     }
 
-    public func syncM365(silent: Bool = false) async {
+    @discardableResult
+    public func syncM365(silent: Bool = false) async -> [SourceKind: SourceSyncOutcome] {
         guard await m365MCP.isSignedIn() else {
             m365Auth = await m365MCP.authStatus()
-            return
+            // Messages from an account that is no longer signed in are out of date, and the user should know.
+            let expired = SourceSyncOutcome.failed("you're signed out. Sign in again in Connections")
+            for source in [SourceKind.teams, .outlook] {
+                syncOutcomes[source] = allWorkRows.contains { $0.source == source } ? expired : .notConnected
+            }
+            return syncOutcomes
         }
 
         isSyncing = true
         do {
             let result = try await m365MCP.syncTeamsAndOutlook(chatLimit: 18, mailLimit: 25)
             m365Auth = await m365MCP.authStatus()
-
-            let rules = (try? await database.fetchTriageRules()) ?? []
-            let fRules = (try? await database.fetchFolderRules()) ?? []
-            let teamsProcessed = applyFolderRules(fRules, to: applyRules(rules, to: result.teamsThreads))
-            let outlookProcessed = applyFolderRules(fRules, to: applyRules(rules, to: result.outlookThreads))
-
-            try? await database.upsertThreads(
-                teamsProcessed,
-                preserveUserBucket: true,
-                pruneSource: result.hadPartialTeamsError ? nil : .teams
-            )
-            try? await database.upsertThreads(outlookProcessed, preserveUserBucket: true, pruneSource: .outlook)
-            invalidateDetailCache()
-
-            let now = Date()
-            lastSyncedAt = now
+            await apply(result)
             subscribedChannelIds = await m365MCP.subscribedChannelIds()
             upcomingEvents = await m365MCP.fetchTodayEvents()
-            let teamsUnit = teamsProcessed.count == 1 ? "conversation" : "chats & channels"
-            let mailUnit = outlookProcessed.count == 1 ? "recent email" : "recent emails"
-            await connectorRegistry.updateHealth(ConnectorHealth(
-                source: .teams,
-                enabled: true,
-                state: .live,
-                subtitle: "\(result.profile.email) · \(teamsProcessed.count) \(teamsUnit)",
-                lastSyncedAt: now,
-                itemCount: teamsProcessed.count
-            ))
-            await connectorRegistry.updateHealth(ConnectorHealth(
-                source: .outlook,
-                enabled: true,
-                state: .live,
-                subtitle: "\(result.profile.email) · \(outlookProcessed.count) \(mailUnit)",
-                lastSyncedAt: now,
-                itemCount: outlookProcessed.count
-            ))
-
             isSyncing = false
-            await reloadAll()
             if !silent {
-                let tWord = teamsProcessed.count == 1 ? "Teams conversation" : "Teams conversations"
-                let eWord = outlookProcessed.count == 1 ? "email" : "emails"
-                showToast(ToastPayload(message: "Synced \(teamsProcessed.count) \(tWord) & \(outlookProcessed.count) \(eWord)"))
+                let report = SyncReport([.teams: result.teams.outcome, .outlook: result.outlook.outcome])
+                let tCount = result.teams.threads.count
+                let eCount = result.outlook.threads.count
+                let tWord = tCount == 1 ? "Teams conversation" : "Teams conversations"
+                let eWord = eCount == 1 ? "email" : "emails"
+                showToast(ToastPayload(
+                    message: report.hasProblem ? report.message : "Synced \(tCount) \(tWord) & \(eCount) \(eWord)",
+                    isError: report.hasProblem
+                ))
             }
         } catch {
             isSyncing = false
             m365Auth = await m365MCP.authStatus()
-            await connectorRegistry.updateHealth(ConnectorHealth(
-                source: .teams, enabled: false, state: .stale, subtitle: error.localizedDescription
-            ))
-            await connectorRegistry.updateHealth(ConnectorHealth(
-                source: .outlook, enabled: false, state: .stale, subtitle: error.localizedDescription
-            ))
+            for source in [SourceKind.teams, .outlook] {
+                syncOutcomes[source] = .failed(error.localizedDescription)
+                await connectorRegistry.updateHealth(ConnectorHealth(
+                    source: source, enabled: false, state: .stale, subtitle: error.localizedDescription
+                ))
+            }
             await reloadAll()
             if !silent {
                 showToast(ToastPayload(message: error.localizedDescription, isError: true))
             }
         }
+        return syncOutcomes
+    }
+
+    /// Stores what was fetched. Threads are pruned only after a complete fetch, because a thread
+    /// missing from an incomplete one may still exist.
+    func apply(_ result: M365SyncResult) async {
+        let rules = (try? await database.fetchTriageRules()) ?? []
+        let folderRules = (try? await database.fetchFolderRules()) ?? []
+        let now = Date()
+
+        let entries: [(SourceKind, M365SourceSync, String, String)] = [
+            (.teams, result.teams, "conversation", "chats & channels"),
+            (.outlook, result.outlook, "recent email", "recent emails")
+        ]
+        for (source, fetched, singularUnit, pluralUnit) in entries {
+            let threads = applyFolderRules(folderRules, to: applyRules(rules, to: fetched.threads))
+            let isComplete = fetched.outcome == .updated
+            try? await database.upsertThreads(threads, preserveUserBucket: true, pruneSource: isComplete ? source : nil)
+            syncOutcomes[source] = fetched.outcome
+
+            let unit = threads.count == 1 ? singularUnit : pluralUnit
+            let subtitle: String
+            switch fetched.outcome {
+            case .incomplete(let reason), .failed(let reason): subtitle = reason
+            default: subtitle = "\(result.profile.email) · \(threads.count) \(unit)"
+            }
+            await connectorRegistry.updateHealth(ConnectorHealth(
+                source: source,
+                enabled: true,
+                state: isComplete ? .live : .stale,
+                subtitle: subtitle,
+                lastSyncedAt: isComplete ? now : nil,
+                itemCount: threads.count
+            ))
+            if isComplete {
+                lastSyncedAt = now
+                if alertsLiveSince[source] == nil && threads.isEmpty {
+                    alertsLiveSince[source] = now
+                }
+            }
+        }
+        invalidateDetailCache()
+        await reloadAll()
     }
 
     public func syncAllNow() async {
         isSyncing = true
-        async let o: Void = syncOrcaLive(silent: true)
-        async let m: Void = syncM365(silent: true)
-        _ = await (o, m)
+        async let orca: Void = syncOrcaLive(silent: true)
+        async let m365 = syncM365(silent: true)
+        _ = await (orca, m365)
         isSyncing = false
-        showToast(ToastPayload(message: "Workspace synced"))
+        let report = SyncReport(syncOutcomes)
+        showToast(ToastPayload(message: report.message, isError: report.hasProblem))
+    }
+
+    public var syncHasProblem: Bool { SyncReport(syncOutcomes).hasProblem }
+
+    /// Tooltip for the sync buttons. A problem comes before the time of the last success.
+    public var syncStatusHelp: String {
+        let report = SyncReport(syncOutcomes)
+        if report.hasProblem { return "\(report.message) (⌘⇧R to try again)" }
+        guard let lastSyncedAt else { return "Sync workspace (⌘⇧R)" }
+        let age = RelativeTimeFormatter.shortAge(from: lastSyncedAt)
+        return age == "now" ? "Last synced just now (⌘⇧R)" : "Last synced \(age) ago (⌘⇧R)"
     }
 
     private func applyRules(_ rules: [TriageRule], to threads: [ThreadDetail]) -> [ThreadDetail] {
@@ -3233,7 +3268,7 @@ public final class WorkspaceController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let mainWindows = NSApp.windows.filter { $0.canBecomeMain }
-                let anyVisible = mainWindows.isEmpty || mainWindows.contains { $0.occlusionState.contains(.visible) }
+                let anyVisible = mainWindows.contains { $0.occlusionState.contains(.visible) }
                 let occluded = !anyVisible
                 self.isWindowOccluded = occluded
                 if occluded {

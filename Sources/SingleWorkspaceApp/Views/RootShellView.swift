@@ -51,8 +51,6 @@ struct RootShellView: View {
     var enableLiveServices: Bool = true
     @State private var keyboardRouter = KeyboardRouter()
     @State private var dropTargetedFolderId: String? = nil
-    @State private var renamingFolderId: String? = nil
-    @State private var renameFolderDraft: String = ""
     @FocusState private var inlineFolderFocused: Bool
     @FocusState private var renameFolderFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -184,12 +182,6 @@ struct RootShellView: View {
         .onChange(of: controller.isCreatingFolderInline) { _, creating in
             if creating {
                 DispatchQueue.main.async { inlineFolderFocused = true }
-            }
-        }
-        .onChange(of: controller.escapeInlineEditToken) { _, _ in
-            if renamingFolderId != nil {
-                renamingFolderId = nil
-                renameFolderDraft = ""
             }
         }
         .onAppear {
@@ -463,9 +455,7 @@ struct RootShellView: View {
                 Spacer()
 
                 SidebarIconMiniButton(icon: "plus", help: "New label (⌘⇧N)", size: 20, iconSize: 10.5) {
-                    controller.foldersSectionExpanded = true
-                    controller.isCreatingFolderInline = true
-                    controller.newFolderNameInput = ""
+                    controller.startNewLabel()
                 }
             }
             .padding(.leading, 14)
@@ -489,14 +479,8 @@ struct RootShellView: View {
                             .font(DreamFont.sans(12.5))
                             .foregroundStyle(palette.text)
                             .focused($inlineFolderFocused)
-                            .onSubmit {
-                                let name = controller.newFolderNameInput
-                                Task { await controller.createFolder(name: name) }
-                            }
-                            .onExitCommand {
-                                controller.isCreatingFolderInline = false
-                                controller.newFolderNameInput = ""
-                            }
+                            .onSubmit { Task { await controller.finishNewLabel() } }
+                            .onExitCommand { controller.cancelNewLabel() }
                     }
                     .padding(.leading, 18)
                     .padding(.trailing, 8)
@@ -504,6 +488,7 @@ struct RootShellView: View {
                     .background(palette.appRaised)
                     .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).strokeBorder(palette.accent.opacity(0.6), lineWidth: 1))
+                    .onClickOutside { Task { await controller.finishNewLabel() } }
                     .padding(.vertical, 1)
                 } else if controller.folders.isEmpty {
                     SidebarSubRow(
@@ -513,8 +498,7 @@ struct RootShellView: View {
                         count: 0,
                         active: false
                     ) {
-                        controller.isCreatingFolderInline = true
-                        controller.newFolderNameInput = ""
+                        controller.startNewLabel()
                     }
                 }
             }
@@ -529,23 +513,19 @@ struct RootShellView: View {
         let isDropTarget = dropTargetedFolderId == folder.id
         let count = controller.itemCount(forFolder: folder.id)
 
-        if renamingFolderId == folder.id {
+        if controller.renamingFolderId == folder.id {
             HStack(spacing: 6) {
                 Image(systemName: "folder.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(folder.swatchColor(in: palette))
                     .frame(width: 14)
-                TextField("Label name", text: $renameFolderDraft)
+                TextField("Label name", text: $controller.renameFolderDraft)
                     .textFieldStyle(.plain)
                     .font(DreamFont.sans(12.5))
                     .foregroundStyle(palette.text)
                     .focused($renameFolderFocused)
-                    .onSubmit {
-                        let newName = renameFolderDraft
-                        renamingFolderId = nil
-                        Task { await controller.renameFolder(id: folder.id, name: newName) }
-                    }
-                    .onExitCommand { renamingFolderId = nil }
+                    .onSubmit { Task { await controller.finishRenaming(id: folder.id) } }
+                    .onExitCommand { controller.cancelRenaming() }
             }
             .padding(.leading, 18)
             .padding(.trailing, 8)
@@ -553,6 +533,7 @@ struct RootShellView: View {
             .background(palette.appRaised)
             .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).strokeBorder(palette.lineStrong, lineWidth: 1))
+            .onClickOutside { Task { await controller.finishRenaming(id: folder.id) } }
         } else {
             SidebarSubRow(
                 icon: "folder.fill",
@@ -574,9 +555,10 @@ struct RootShellView: View {
             }
             .contextMenu {
                 Button("Rename…") {
-                    renameFolderDraft = folder.name
-                    renamingFolderId = folder.id
-                    DispatchQueue.main.async { renameFolderFocused = true }
+                    Task {
+                        await controller.startRenaming(folder)
+                        DispatchQueue.main.async { renameFolderFocused = true }
+                    }
                 }
                 Menu("Color") {
                     ForEach(InboxFolder.paletteNames, id: \.self) { colorName in

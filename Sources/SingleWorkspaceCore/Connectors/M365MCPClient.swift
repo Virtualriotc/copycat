@@ -205,6 +205,7 @@ public enum M365MCPError: Error, LocalizedError, Sendable {
     case oauthRegistrationFailed(String)
     case oauthCancelledOrTimedOut(String)
     case tokenExchangeFailed(String)
+    case sessionRefreshUnavailable
     case rpcFailed(String)
     case serverToolError(String)
 
@@ -217,9 +218,33 @@ public enum M365MCPError: Error, LocalizedError, Sendable {
         case .oauthRegistrationFailed(let m): "OAuth client registration failed: \(m)"
         case .oauthCancelledOrTimedOut(let m): "Sign-in did not complete: \(m)"
         case .tokenExchangeFailed(let m): "OAuth token exchange failed: \(m)"
+        case .sessionRefreshUnavailable: "Your Microsoft 365 server can't renew the session right now. You're still signed in, and Copycat will try again."
         case .rpcFailed(let m): "MCP request failed: \(m)"
         case .serverToolError(let m): m
         }
+    }
+}
+
+/// What one sync fetched from Teams or Outlook.
+public struct M365SourceSync: Sendable {
+    public var threads: [ThreadDetail]
+    public var outcome: SourceSyncOutcome
+
+    public init(threads: [ThreadDetail], outcome: SourceSyncOutcome) {
+        self.threads = threads
+        self.outcome = outcome
+    }
+}
+
+public struct M365SyncResult: Sendable {
+    public let profile: M365UserProfile
+    public let teams: M365SourceSync
+    public let outlook: M365SourceSync
+
+    public init(profile: M365UserProfile, teams: M365SourceSync, outlook: M365SourceSync) {
+        self.profile = profile
+        self.teams = teams
+        self.outlook = outlook
     }
 }
 
@@ -245,6 +270,7 @@ public actor M365MCPClient {
     private var discoveredServers: [DiscoveredLocalMCPServer]
     private var tokens: StoredOAuthTokens?
     private var didLoadStoredTokens: Bool = false
+    private var restoreSessionTask: Task<Void, Never>?
     private var mcpSessionId: String?
     private var isInitialized: Bool = false
     private var toolStrategy: ToolStrategy?
@@ -377,15 +403,29 @@ public actor M365MCPClient {
 
     /// Hydrates saved OAuth tokens from macOS Keychain off the main thread and off Swift's
     /// cooperative thread pool so Keychain IPC or ACL prompts can never stall window boot.
+    /// Concurrent callers share the same in-flight restore task so nothing sees half-restored state.
     public func restoreStoredSession() async {
-        guard !didLoadStoredTokens else { return }
-        didLoadStoredTokens = true
-        let kc = keychain
-        let loaded: StoredOAuthTokens? = await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                cont.resume(returning: Self.loadTokens(from: kc))
-            }
+        if let existing = restoreSessionTask {
+            await existing.value
+            return
         }
+        guard !didLoadStoredTokens else { return }
+        let kc = keychain
+        let task = Task { [self] in
+            let loaded: StoredOAuthTokens? = await withCheckedContinuation { cont in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    cont.resume(returning: Self.loadTokens(from: kc))
+                }
+            }
+            self.finishRestoreStoredSession(loaded: loaded)
+        }
+        restoreSessionTask = task
+        await task.value
+        restoreSessionTask = nil
+    }
+
+    private func finishRestoreStoredSession(loaded: StoredOAuthTokens?) {
+        didLoadStoredTokens = true
         guard tokens == nil, let loaded else { return }
         tokens = loaded
         if endpointURLString.isEmpty, !loaded.endpointURL.isEmpty {
@@ -669,23 +709,44 @@ public actor M365MCPClient {
         return profile
     }
 
-    public func syncTeamsAndOutlook(chatLimit: Int = 18, mailLimit: Int = 25) async throws -> (
-        profile: M365UserProfile,
-        teamsThreads: [ThreadDetail],
-        outlookThreads: [ThreadDetail],
-        hadPartialTeamsError: Bool
-    ) {
+    /// Teams and Outlook succeed or fail on their own. Throws only when the account itself can't be reached.
+    public func syncTeamsAndOutlook(chatLimit: Int = 18, mailLimit: Int = 25) async throws -> M365SyncResult {
+        try await ensureInitialized()
         let profile = try await fetchMyProfile()
-        async let chatsTask = syncTeamsChats(profile: profile, limit: chatLimit)
+        async let teamsTask = syncTeams(profile: profile, chatLimit: chatLimit)
+        async let outlookTask = syncOutlook(profile: profile, limit: mailLimit)
+        let (teams, outlook) = await (teamsTask, outlookTask)
+        if !isSignedIn() { throw M365MCPError.notSignedIn }
+        return M365SyncResult(profile: profile, teams: teams, outlook: outlook)
+    }
+
+    private func syncTeams(profile: M365UserProfile, chatLimit: Int) async -> M365SourceSync {
         async let channelsTask = syncSubscribedTeamsChannels(profile: profile)
-        async let mailTask = syncOutlookMail(profile: profile, limit: mailLimit)
-        let (chatsResult, channelsResult, mail) = try await (chatsTask, channelsTask, mailTask)
-        return (
-            profile,
-            chatsResult.threads + channelsResult.threads,
-            mail,
-            chatsResult.hadPartialError || channelsResult.hadPartialError
-        )
+        let chats: (threads: [ThreadDetail], missed: Int)
+        do {
+            chats = try await syncTeamsChats(profile: profile, limit: chatLimit)
+        } catch {
+            return M365SourceSync(threads: await channelsTask.threads, outcome: .failed(error.localizedDescription))
+        }
+        let channels = await channelsTask
+        let missed = chats.missed + channels.missed
+        let outcome: SourceSyncOutcome
+        if missed > 0 {
+            outcome = .incomplete(missed == 1 ? "1 conversation couldn't be loaded" : "\(missed) conversations couldn't be loaded")
+        } else if channels.listFailed {
+            outcome = .incomplete("some channels couldn't be loaded")
+        } else {
+            outcome = .updated
+        }
+        return M365SourceSync(threads: chats.threads + channels.threads, outcome: outcome)
+    }
+
+    private func syncOutlook(profile: M365UserProfile, limit: Int) async -> M365SourceSync {
+        do {
+            return M365SourceSync(threads: try await syncOutlookMail(profile: profile, limit: limit), outcome: .updated)
+        } catch {
+            return M365SourceSync(threads: [], outcome: .failed(error.localizedDescription))
+        }
     }
 
     // MARK: - Teams Channels Discovery & Subscription
@@ -750,21 +811,29 @@ public actor M365MCPClient {
         if !hadPartialListError {
             cachedChannels = sorted
             lastChannelListFetch = Date()
+        } else {
+            // Keep an incomplete list out of the 10 minute cache, so the next sync asks again.
+            cachedChannels = sorted
+            lastChannelListFetch = nil
         }
         return (sorted, hadPartialListError)
     }
 
-    private func syncSubscribedTeamsChannels(profile: M365UserProfile) async -> (threads: [ThreadDetail], hadPartialError: Bool) {
+    private func syncSubscribedTeamsChannels(
+        profile: M365UserProfile
+    ) async -> (threads: [ThreadDetail], missed: Int, listFailed: Bool) {
+        // Some servers offer chats and mail only. That is not a failure.
+        guard offersTool("graphs__list_teams") else { return ([], 0, false) }
         let allChannels: [TeamsChannelDescriptor]
-        let listHadPartialError: Bool
+        let listFailed: Bool
         do {
             let fetched = try await fetchAvailableTeamsChannelsWithStatus()
             allChannels = fetched.channels
-            listHadPartialError = fetched.hadPartialError
+            listFailed = fetched.hadPartialError
         } catch {
-            return ([], true)
+            return ([], 0, true)
         }
-        guard !allChannels.isEmpty else { return ([], listHadPartialError) }
+        guard !allChannels.isEmpty else { return ([], 0, listFailed) }
 
         let targetChannels: [TeamsChannelDescriptor]
         let customized = UserDefaults.standard.bool(forKey: Self.customizedChannelsKey)
@@ -775,14 +844,16 @@ public actor M365MCPClient {
             // Smart default on first connect: auto-subscribe up to 4 top channels (preferring non-General active topic channels first)
             let nonGeneral = allChannels.filter { $0.displayName.lowercased() != "general" }
             let chosen = Array((nonGeneral + allChannels.filter { $0.displayName.lowercased() == "general" }).prefix(4))
-            UserDefaults.standard.set(chosen.map(\.id), forKey: Self.subscribedChannelsKey)
+            if !listFailed {
+                UserDefaults.standard.set(chosen.map(\.id), forKey: Self.subscribedChannelsKey)
+            }
             targetChannels = chosen
         }
-        guard !targetChannels.isEmpty else { return ([], listHadPartialError) }
+        guard !targetChannels.isEmpty else { return ([], 0, listFailed) }
 
         var results: [ThreadDetail] = []
-        var hadError = listHadPartialError
-        await withTaskGroup(of: (thread: ThreadDetail?, failed: Bool).self) { group in
+        var missed = 0
+        await withTaskGroup(of: FetchedThread.self) { group in
             let maxConcurrent = 4
             var nextIdx = 0
 
@@ -803,12 +874,32 @@ public actor M365MCPClient {
                 enqueueNext()
             }
             while let item = await group.next() {
-                if item.failed { hadError = true }
-                if let t = item.thread { results.append(t) }
+                switch item {
+                case .loaded(let thread): results.append(thread)
+                case .empty: break
+                case .failed: missed += 1
+                }
                 enqueueNext()
             }
         }
-        return (results.sorted { $0.summary.updatedAt > $1.summary.updatedAt }, hadError)
+        return (results.sorted { $0.summary.updatedAt > $1.summary.updatedAt }, missed, listFailed)
+    }
+
+    /// A conversation with no messages and one that could not be fetched are different things.
+    private enum FetchedThread: Sendable {
+        case loaded(ThreadDetail)
+        case empty
+        case failed
+
+        init(_ thread: ThreadDetail?) {
+            self = thread.map(FetchedThread.loaded) ?? .empty
+        }
+    }
+
+    private func offersTool(_ op: String) -> Bool {
+        guard case .direct(let map) = toolStrategy else { return true }
+        let shortOp = op.replacingOccurrences(of: "graphs__", with: "")
+        return map[op] != nil || map["microsoft_365__\(op)"] != nil || map[shortOp] != nil
     }
 
     private func fetchChannelsForTeam(teamId: String, teamName: String) async -> (channels: [TeamsChannelDescriptor], failed: Bool) {
@@ -835,11 +926,11 @@ public actor M365MCPClient {
         channel: TeamsChannelDescriptor,
         myUserId: String,
         myDisplayName: String
-    ) async -> (thread: ThreadDetail?, failed: Bool) {
+    ) async -> FetchedThread {
         guard let resp = try? await callM365(
             op: "graphs__list_channel_messages",
             args: ["teamId": channel.teamId, "channelId": channel.channelId, "top": 8]
-        ) else { return (nil, true) }
+        ) else { return .failed }
         var rawMsgs = resp["value"] as? [[String: Any]] ?? []
         if let latestPostId = rawMsgs.first?["id"] as? String,
            let repliesResp = try? await callM365(
@@ -849,13 +940,12 @@ public actor M365MCPClient {
            let replies = repliesResp["value"] as? [[String: Any]] {
             rawMsgs.append(contentsOf: replies)
         }
-        let thread = Self.buildTeamsChannelThread(
+        return FetchedThread(Self.buildTeamsChannelThread(
             channel: channel,
             rawMessages: rawMsgs,
             myUserId: myUserId,
             myDisplayName: myDisplayName
-        )
-        return (thread, false)
+        ))
     }
 
     public func fetchLatestChannelMessages(teamId: String, channelId: String, threadId: String) async throws -> [MessageItem] {
@@ -948,16 +1038,19 @@ public actor M365MCPClient {
         return contacts
     }
 
-    private func syncTeamsChats(profile: M365UserProfile, limit: Int) async throws -> (threads: [ThreadDetail], hadPartialError: Bool) {
+    private func syncTeamsChats(
+        profile: M365UserProfile,
+        limit: Int
+    ) async throws -> (threads: [ThreadDetail], missed: Int) {
         let chatsResp = try await callM365(op: "graphs__list_chats", args: ["top": limit])
         let chatDicts = chatsResp["value"] as? [[String: Any]] ?? []
-        guard !chatDicts.isEmpty else { return ([], false) }
+        guard !chatDicts.isEmpty else { return ([], 0) }
 
         let indexedChats = Array(chatDicts.prefix(limit).enumerated())
         var results: [(Int, ThreadDetail)] = []
-        var hadError = false
+        var missed = 0
 
-        await withTaskGroup(of: (idx: Int, thread: ThreadDetail?, failed: Bool).self) { group in
+        await withTaskGroup(of: (Int, FetchedThread).self) { group in
             var nextIdx = 0
             let maxConcurrent = 5
 
@@ -968,12 +1061,11 @@ public actor M365MCPClient {
                 guard (chat["id"] as? String) != nil else { return }
                 let chatMeta = Self.extractChatMeta(chat: chat, myUserId: profile.id, myEmail: profile.email)
                 group.addTask { [self] in
-                    let fetched = await self.fetchSingleTeamsThread(
+                    (idx, await self.fetchSingleTeamsThread(
                         meta: chatMeta,
                         myUserId: profile.id,
                         myDisplayName: profile.displayName
-                    )
-                    return (idx, fetched.thread, fetched.failed)
+                    ))
                 }
             }
 
@@ -981,25 +1073,28 @@ public actor M365MCPClient {
                 enqueueNext()
             }
 
-            while let item = await group.next() {
-                if item.failed { hadError = true }
-                if let t = item.thread { results.append((item.idx, t)) }
+            while let (idx, item) = await group.next() {
+                switch item {
+                case .loaded(let thread): results.append((idx, thread))
+                case .empty: break
+                case .failed: missed += 1
+                }
                 enqueueNext()
             }
         }
 
-        return (results.sorted { $0.0 < $1.0 }.map(\.1), hadError)
+        return (results.sorted { $0.0 < $1.0 }.map(\.1), missed)
     }
 
-    private func fetchSingleTeamsThread(meta: TeamsChatMeta, myUserId: String, myDisplayName: String) async -> (thread: ThreadDetail?, failed: Bool) {
+    private func fetchSingleTeamsThread(meta: TeamsChatMeta, myUserId: String, myDisplayName: String) async -> FetchedThread {
         guard let msgsResp = try? await callM365(
             op: "graphs__list_chat_messages",
             args: ["chatId": meta.chatId, "top": 10]
         ) else {
-            return (nil, true)
+            return .failed
         }
         let rawMsgs = msgsResp["value"] as? [[String: Any]] ?? []
-        return (Self.buildTeamsThread(meta: meta, rawMessages: rawMsgs, myUserId: myUserId, myDisplayName: myDisplayName), false)
+        return FetchedThread(Self.buildTeamsThread(meta: meta, rawMessages: rawMsgs, myUserId: myUserId, myDisplayName: myDisplayName))
     }
 
     private func syncOutlookMail(profile: M365UserProfile, limit: Int) async throws -> [ThreadDetail] {
@@ -1757,7 +1852,7 @@ public actor M365MCPClient {
         let (senderName, senderEmail) = Self.extractOutlookSender(from: rawMail)
         let resolvedSender = !senderName.isEmpty ? senderName : (!senderEmail.isEmpty ? senderEmail : "Unknown sender")
 
-        let automationReason = classifyAutomatedEmail(senderName: resolvedSender, senderEmail: senderEmail, subject: subject)
+        let automationReason = classifyAutomatedEmail(senderName: resolvedSender, senderEmail: senderEmail, subject: subject, preview: preview)
         let isFromMe = !myEmail.isEmpty && senderEmail.lowercased() == myEmail.lowercased()
 
         let bucket: InboxBucket
@@ -1881,7 +1976,7 @@ public actor M365MCPClient {
         return ackSet.contains(normalized)
     }
 
-    public static func classifyAutomatedEmail(senderName: String, senderEmail: String, subject: String) -> String? {
+    public static func classifyAutomatedEmail(senderName: String, senderEmail: String, subject: String, preview: String = "") -> String? {
         let email = senderEmail.lowercased()
         let name = senderName.lowercased()
         let subj = subject.lowercased()
@@ -1908,13 +2003,27 @@ public actor M365MCPClient {
         }
         let alertTokens = [
             "angebot@", "alert@", "alerts@", "newsletter@", "digest@",
-            "marketing@", "updates@", "suchen.", "billing@", "receipts@", "invoice@",
-            "kundenservice@", "service@", "info@"
+            "marketing@", "updates@", "suchen.", "receipts@", "invoice@"
         ]
         if alertTokens.contains(where: { email.contains($0) }) {
             return "Newsletter / Alert"
         }
+        // Small companies answer customers from these addresses, so the address alone proves nothing.
+        let sharedMailboxes = ["info@", "billing@", "service@"]
+        if sharedMailboxes.contains(where: { email.contains($0) }), looksLikeBulkMail(subject: subj, preview: preview.lowercased()) {
+            return "Newsletter / Alert"
+        }
         return nil
+    }
+
+    private static func looksLikeBulkMail(subject: String, preview: String) -> Bool {
+        let replyPrefixes = ["re:", "aw:", "fw:", "fwd:", "wg:"]
+        guard !replyPrefixes.contains(where: { subject.hasPrefix($0) }) else { return false }
+        let bulkPhrases = [
+            "newsletter", "unsubscribe", "in your browser", "in browser",
+            "abmelden", "abbestellen", "im browser"
+        ]
+        return bulkPhrases.contains { subject.contains($0) || preview.contains($0) }
     }
 
     // MARK: - Streamable HTTP MCP Transport + Dynamic Tool Routing
@@ -2237,20 +2346,16 @@ public actor M365MCPClient {
                 "resource": current.endpointURL
             ])
             let (data, response) = try await self.session.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                throw M365MCPError.tokenExchangeFailed("Invalid token refresh response")
-            }
-            if http.statusCode == 400 || http.statusCode == 401 {
-                // Only sign out & wipe Keychain on permanent OAuth rejection (`invalid_grant` / revoked token),
-                // NEVER on transient 429 / 5xx / VPN network blips!
-                self.signOut()
-                throw M365MCPError.notSignedIn
-            }
-            guard (200..<300).contains(http.statusCode),
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let access = json["access_token"] as? String else {
-                let text = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
-                throw M365MCPError.tokenExchangeFailed("Token refresh temporarily failed (\(http.statusCode)): \(text.prefix(160))")
+                // Tokens are deleted only when the server rejects them (RFC 6749 §5.2). An outage must not force a new sign-in.
+                if Self.isRefreshRejected(statusCode: (response as? HTTPURLResponse)?.statusCode, body: data) {
+                    self.signOut()
+                    throw M365MCPError.notSignedIn
+                }
+                throw M365MCPError.sessionRefreshUnavailable
             }
             let nextRefresh = (json["refresh_token"] as? String) ?? refresh
             let expiresIn = json["expires_in"] as? Double
@@ -2267,6 +2372,14 @@ public actor M365MCPClient {
         refreshTask = task
         defer { refreshTask = nil }
         try await task.value
+    }
+
+    /// Whether a failed refresh means the session is over (RFC 6749 §5.2) rather than the server being unavailable.
+    static func isRefreshRejected(statusCode: Int?, body: Data) -> Bool {
+        guard statusCode == 400 || statusCode == 401 else { return false }
+        let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        guard let code = (json?["error"] as? String)?.lowercased() else { return true }
+        return !["temporarily_unavailable", "server_error", "slow_down"].contains(code)
     }
 
     private func applyRefreshedTokens(_ updated: StoredOAuthTokens) {

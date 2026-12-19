@@ -31,12 +31,31 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         NSApp.dockTile.badgeLabel = (enabled && count > 0) ? "\(count)" : nil
     }
 
-    func postHighSignalAlert(for row: InboxRowSummary, enabled: Bool) {
+    /// Posts one alert per row, or a single summary when many arrive together (after sleep or time offline).
+    func postHighSignalAlerts(for rows: [InboxRowSummary], enabled: Bool) {
         guard isBundledApp, enabled else { return }
         // Only notify when Copycat is not actively frontmost, or when an agent is blocked
         let isFrontmost = NSApp.isActive && NSApp.windows.contains { $0.isVisible && $0.isKeyWindow }
-        if isFrontmost && row.agentState != .blocked { return }
+        let relevant = rows.filter { !isFrontmost || $0.agentState == .blocked }
+        guard relevant.count > 3 else {
+            relevant.forEach(post)
+            return
+        }
+        var names: [String] = []
+        for row in relevant.sorted(by: { $0.updatedAt > $1.updatedAt }) {
+            let name = row.source == .orca ? (row.projectName ?? "Orca") : row.senderName
+            if !names.contains(name) { names.append(name) }
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "\(relevant.count) items need you"
+        content.body = names.prefix(3).joined(separator: ", ") + (names.count > 3 ? " and others" : "")
+        content.sound = .default
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "copycat-summary", content: content, trigger: nil)
+        )
+    }
 
+    private func post(_ row: InboxRowSummary) {
         let content = UNMutableNotificationContent()
         if row.source == .orca {
             content.title = "\(row.projectName ?? "Orca") · \(row.title)"

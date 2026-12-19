@@ -37,6 +37,11 @@ let package = Package(
             name: "SingleWorkspaceCoreTests",
             dependencies: ["SingleWorkspaceCore"],
             path: "Tests/SingleWorkspaceCoreTests"
+        ),
+        .testTarget(
+            name: "SingleWorkspaceAppTests",
+            dependencies: ["SingleWorkspaceApp", "SingleWorkspaceCore"],
+            path: "Tests/SingleWorkspaceAppTests"
         )
     ]
 )

@@ -128,9 +128,14 @@ public struct OrcaDiscoverySnapshot: Equatable, Sendable {
 public actor OrcaBridge {
     private let cliCandidates: [String]
     private let commandTimeoutSeconds: Double
+    private let worktreeTimeoutSeconds: Double
 
-    public init(commandTimeoutSeconds: Double = 5.0) {
+    /// - Parameter worktreeTimeoutSeconds: creating a worktree checks out files and runs setup hooks, so it gets far longer than a query.
+    public init(commandTimeoutSeconds: Double = 5.0, worktreeTimeoutSeconds: Double = 120.0, cliPath: String? = nil) {
         var candidates: [String] = []
+        if let cliPath, !cliPath.isEmpty {
+            candidates.append(cliPath)
+        }
         if let envCmd = ProcessInfo.processInfo.environment["ORCA_CLI_COMMAND"], !envCmd.isEmpty {
             candidates.append(envCmd)
         }
@@ -142,6 +147,7 @@ public actor OrcaBridge {
         ])
         self.cliCandidates = candidates
         self.commandTimeoutSeconds = commandTimeoutSeconds
+        self.worktreeTimeoutSeconds = worktreeTimeoutSeconds
     }
 
     public func resolvedCLIPath() -> String? {
@@ -371,8 +377,18 @@ public actor OrcaBridge {
         }
         args.append("--json")
 
-        // Use a generous 25s timeout so large git checkouts + setup hooks never abort mid-flight.
-        let res = await runProcess(executable: cli, arguments: args, timeoutSeconds: 25.0)
+        // Creating a worktree checks out files and runs setup hooks, so use the dedicated worktree timeout.
+        let res = await runProcess(executable: cli, arguments: args, timeoutSeconds: worktreeTimeoutSeconds)
+        if res.exitCode == Self.timedOutExitCode {
+            return (
+                ExternalDeliveryResult(
+                    delivered: false,
+                    message: "Orca took too long to create \"\(slug)\". Check Orca before trying again, it may already exist"
+                ),
+                nil,
+                slug
+            )
+        }
         if res.exitCode == 0,
            let json = Self.extractJSONObject(from: res.stdout),
            (json["ok"] as? Bool) == true {
@@ -1120,6 +1136,8 @@ public actor OrcaBridge {
         return nil
     }
 
+    private static let timedOutExitCode: Int32 = -2
+
     private func runProcess(
         executable: String,
         arguments: [String],
@@ -1150,7 +1168,7 @@ public actor OrcaBridge {
                 if process.isRunning {
                     process.terminate()
                 }
-                box.resumeOnce(code: -2, output: "")
+                box.resumeOnce(code: Self.timedOutExitCode, output: "")
             }
             timer.resume()
 

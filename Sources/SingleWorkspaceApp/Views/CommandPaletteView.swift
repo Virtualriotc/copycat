@@ -104,10 +104,7 @@ struct CommandPaletteView: View {
             },
             PaletteCommand(id: "cmd-new-folder", label: "New label…", hotkey: "⌘⇧N") {
                 controller.closePalette()
-                controller.sidebarCollapsed = false
-                controller.foldersSectionExpanded = true
-                controller.isCreatingFolderInline = true
-                controller.newFolderNameInput = ""
+                controller.startNewLabel()
             },
             PaletteCommand(id: "cmd-starred", label: "Go to Starred", hotkey: "") {
                 controller.closePalette()

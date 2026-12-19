@@ -83,8 +83,11 @@ final class KeyboardRouter {
                 return true
             }
             if controller.isCreatingFolderInline {
-                controller.isCreatingFolderInline = false
-                controller.newFolderNameInput = ""
+                controller.cancelNewLabel()
+                return true
+            }
+            if controller.renamingFolderId != nil {
+                controller.cancelRenaming()
                 return true
             }
             if controller.showOnboarding {

@@ -87,19 +87,16 @@ struct InboxListView: View {
                     if controller.isSyncing {
                         CopycatSpinner(size: 12)
                     } else {
-                        Image(systemName: "arrow.clockwise")
+                        Image(systemName: controller.syncHasProblem ? "exclamationmark.arrow.circlepath" : "arrow.clockwise")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(p.faint)
+                            .foregroundStyle(controller.syncHasProblem ? p.danger : p.faint)
                     }
                 }
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
             }
             .buttonStyle(DreamPressButtonStyle(scale: 0.94))
-            .help(controller.lastSyncedAt.map {
-                let age = RelativeTimeFormatter.shortAge(from: $0)
-                return age == "now" ? "Last synced just now (⌘⇧R)" : "Last synced \(age) ago (⌘⇧R)"
-            } ?? "Sync workspace (⌘⇧R)")
+            .help(controller.syncStatusHelp)
         }
         .frame(height: 52)
         .padding(.horizontal, 20)
@@ -592,10 +589,7 @@ struct InboxListView: View {
                 Task { await controller.assignThread(row.id, toFolder: folderId) }
             },
             onStartNewFolder: {
-                controller.sidebarCollapsed = false
-                controller.foldersSectionExpanded = true
-                controller.isCreatingFolderInline = true
-                controller.newFolderNameInput = ""
+                controller.startNewLabel()
             },
             onMarkDone: {
                 Task { await controller.markDone(threadId: row.id) }

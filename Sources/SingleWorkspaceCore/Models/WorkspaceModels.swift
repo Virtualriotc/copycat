@@ -283,7 +283,7 @@ public struct InboxRowSummary: Identifiable, Equatable, Hashable, Sendable {
     public let title: String
     public var preview: String
     public var whyBadge: String?
-    public let hiddenReason: String?
+    public var hiddenReason: String?
     public let agentHarness: AgentHarness?
     public var agentState: AgentRunState?
     public var updatedAt: Date
@@ -652,7 +652,12 @@ public enum SnoozePreset: String, CaseIterable, Identifiable, Sendable {
     public func wakeDate(from now: Date = Date(), calendar: Calendar = .current) -> Date {
         switch self {
         case .laterToday:
-            return now.addingTimeInterval(3 * 3600)
+            let inThreeHours = now.addingTimeInterval(3 * 3600)
+            // Late in the evening, three hours from now is the middle of the night. Wait for morning instead.
+            guard calendar.isDate(inThreeHours, inSameDayAs: now) else {
+                return Self.tomorrowMorning.wakeDate(from: now, calendar: calendar)
+            }
+            return inThreeHours
         case .tomorrowMorning:
             let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86_400)
             return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) ?? tomorrow
@@ -676,17 +681,21 @@ public enum SnoozePreset: String, CaseIterable, Identifiable, Sendable {
 
     public static func shortWakeLabel(for date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         if date <= now { return "Waking…" }
-        if calendar.isDateInToday(date) {
+        if calendar.isDate(date, inSameDayAs: now) {
             let mins = Int(date.timeIntervalSince(now) / 60)
             if mins < 60 { return "In \(max(1, mins))m" }
             let hrs = Int(round(Double(mins) / 60.0))
             return "In \(hrs)h"
         }
-        if calendar.isDateInTomorrow(date) {
-            return "Tomorrow 9am"
+        let hour = calendar.component(.hour, from: date)
+        let minute = calendar.component(.minute, from: date)
+        let hour12 = hour % 12 == 0 ? 12 : hour % 12
+        let time = (minute == 0 ? "\(hour12)" : String(format: "%d:%02d", hour12, minute)) + (hour < 12 ? "am" : "pm")
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: tomorrow) {
+            return "Tomorrow \(time)"
         }
         let weekday = calendar.shortWeekdaySymbols[max(0, min(6, calendar.component(.weekday, from: date) - 1))]
-        return "\(weekday) 9am"
+        return "\(weekday) \(time)"
     }
 }
 

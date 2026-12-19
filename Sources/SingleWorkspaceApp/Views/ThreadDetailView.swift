@@ -54,6 +54,8 @@ struct ThreadDetailView: View {
                     .padding(.bottom, 134)
                     .frame(maxWidth: .infinity)
                 }
+                .modifier(LatestMessageAnchor(enabled: opensAtLatestMessage))
+                .id(thread.id)
             }
             .background(p.appBg)
 
@@ -91,6 +93,11 @@ struct ThreadDetailView: View {
                 worktreeCommentDraft = ""
             }
         }
+    }
+
+    /// Chats open at the newest message. Emails and agent threads read from the top.
+    private var opensAtLatestMessage: Bool {
+        thread.summary.source == .teams || thread.summary.source == .whatsapp
     }
 
     // MARK: - Compact Non-Duplicated Top Bar
@@ -1456,5 +1463,22 @@ struct ThreadDetailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
         }
         .buttonStyle(DreamPressButtonStyle(scale: 0.97))
+    }
+}
+
+/// Opens a chat at its newest message and follows new ones, unless the user has scrolled up to read history.
+private struct LatestMessageAnchor: ViewModifier {
+    let enabled: Bool
+    @State private var isAtLatest = true
+
+    func body(content: Content) -> some View {
+        content
+            .defaultScrollAnchor(enabled ? .bottom : .top, for: .initialOffset)
+            .defaultScrollAnchor(enabled && isAtLatest ? .bottom : .top, for: .sizeChanges)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.visibleRect.maxY >= geometry.contentSize.height - 60
+            } action: { _, atLatest in
+                isAtLatest = atLatest
+            }
     }
 }

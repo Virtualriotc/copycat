@@ -18,6 +18,10 @@ final class CopycatAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
             if let existing = NSApp.windows.first(where: { $0.canBecomeMain }) {
@@ -144,10 +148,7 @@ struct SingleWorkspaceApp: App {
                     guard !controller.isOAuthModalVisible else { return }
                     controller.dismissAllOverlays()
                     controller.showOnboarding = false
-                    controller.sidebarCollapsed = false
-                    controller.foldersSectionExpanded = true
-                    controller.isCreatingFolderInline = true
-                    controller.newFolderNameInput = ""
+                    controller.startNewLabel()
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
 

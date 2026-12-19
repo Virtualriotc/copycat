@@ -80,16 +80,16 @@ struct ChannelSplitView: View {
                         if controller.isSyncing {
                             CopycatSpinner(size: 11)
                         } else {
-                            Image(systemName: "arrow.clockwise")
+                            Image(systemName: controller.syncHasProblem ? "exclamationmark.arrow.circlepath" : "arrow.clockwise")
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(p.faint)
+                                .foregroundStyle(controller.syncHasProblem ? p.danger : p.faint)
                         }
                     }
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(DreamPressButtonStyle(scale: 0.94))
-                .help("Sync workspace (⌘⇧R)")
+                .help(controller.syncStatusHelp)
             }
             .frame(height: 48)
             .padding(.horizontal, 14)
@@ -310,10 +310,7 @@ struct ChannelSplitView: View {
                 Task { await controller.assignThread(row.id, toFolder: folderId) }
             },
             onStartNewFolder: {
-                controller.sidebarCollapsed = false
-                controller.foldersSectionExpanded = true
-                controller.isCreatingFolderInline = true
-                controller.newFolderNameInput = ""
+                controller.startNewLabel()
             },
             onMarkDone: {
                 Task { await controller.markDone(threadId: row.id) }

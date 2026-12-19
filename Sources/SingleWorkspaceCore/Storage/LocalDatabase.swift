@@ -348,19 +348,27 @@ public actor LocalDatabase {
                     if s.ccRecipientsSummary == nil { s.ccRecipientsSummary = prev.ccRecipients }
                     if !s.hasAttachments { s.hasAttachments = prev.hasAttachments }
 
+                    // Copycat muted this email automatically as a newsletter earlier, and updated rules no longer would.
+                    let wasAutoMutedNewsletter = s.source == .outlook
+                        && prev.bucket == .hidden
+                        && prev.hiddenReason == "Newsletter / Alert"
+                        && s.hiddenReason == nil
+
                     // Preserve local read state when no strictly newer activity arrived (stops unread dots resurrecting!)
-                    if sameOrOlder {
+                    if sameOrOlder && !wasAutoMutedNewsletter {
                         s.isUnread = prev.isUnread
                     }
 
-                    // Preserve explicit user triage, active snooze, woken snooze, and sent replies when no strictly newer activity arrived
+                    // Preserve explicit user triage, active/just-expired snooze, woken snooze, and sent replies when no strictly newer activity arrived
                     if sameOrOlder {
-                        if let snooze = prev.snoozeUntil, snooze > Date().timeIntervalSince1970 {
+                        if let snooze = prev.snoozeUntil {
+                            // Keep even an expired snooze_until intact so wakeDueSnoozedThreads() wakes it properly after sync.
                             s.snoozeUntil = Date(timeIntervalSince1970: snooze)
                             s.bucket = .inProgress
-                        } else if s.source == .outlook || s.source == .teams {
+                        } else if (s.source == .outlook || s.source == .teams) && !wasAutoMutedNewsletter {
                             s.bucket = prev.bucket
                             s.replyState = prev.replyState
+                            s.hiddenReason = prev.hiddenReason
                             if let prevBadge = prev.whyBadge, prevBadge == "Snooze ended" {
                                 s.whyBadge = prevBadge
                             }
@@ -371,8 +379,9 @@ public actor LocalDatabase {
                         } else if prev.whyBadge == "Snooze ended" {
                             s.bucket = prev.bucket
                             s.whyBadge = prev.whyBadge
-                        } else if prev.bucket == .closed || prev.bucket == .hidden {
+                        } else if !wasAutoMutedNewsletter && (prev.bucket == .closed || prev.bucket == .hidden) {
                             s.bucket = prev.bucket
+                            s.hiddenReason = prev.hiddenReason
                         }
                     }
 
@@ -1412,6 +1421,7 @@ public actor LocalDatabase {
         let bucket: InboxBucket
         let replyState: ReplyState
         let whyBadge: String?
+        let hiddenReason: String?
         let preview: String
         let updatedAt: Double
         let isUnread: Bool
@@ -1432,7 +1442,7 @@ public actor LocalDatabase {
         let sql = """
         SELECT id, bucket, updated_at, is_unread, raw_terminal_tail, folder_id, is_starred,
                snooze_until, linked_thread_id, has_attachments, to_recipients, cc_recipients,
-               reply_state, why_badge, preview
+               reply_state, why_badge, preview, hidden_reason
         FROM threads;
         """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -1448,6 +1458,7 @@ public actor LocalDatabase {
                     bucket: bucket,
                     replyState: replyState,
                     whyBadge: colText(stmt, 13),
+                    hiddenReason: colText(stmt, 15),
                     preview: colText(stmt, 14) ?? "",
                     updatedAt: sqlite3_column_double(stmt, 2),
                     isUnread: sqlite3_column_int(stmt, 3) == 1,
