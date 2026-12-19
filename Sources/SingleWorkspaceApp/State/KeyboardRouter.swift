@@ -50,6 +50,14 @@ final class KeyboardRouter {
                 controller.cancelSignInM365()
                 return true
             }
+            if controller.sendLaterTarget != nil {
+                controller.closeSendLater()
+                return true
+            }
+            if controller.isScheduledListOpen {
+                controller.isScheduledListOpen = false
+                return true
+            }
             if controller.isComposeOpen {
                 controller.closeCompose()
                 return true
@@ -171,6 +179,22 @@ final class KeyboardRouter {
                 Task { await controller.deleteOutlookEmail() }
                 return true
             }
+        }
+
+        if flags == [.command, .shift] && event.keyCode == 36 {
+            controller.openSendLater()
+            return true
+        }
+        if controller.sendLaterTarget != nil {
+            // The date field needs its own digits. Nothing else may reach the message behind the picker.
+            let isEditingDate = NSApp.keyWindow?.firstResponder is NSDatePicker
+            let presets = SendLaterPreset.offered()
+            if flags.isEmpty, !isEditingDate, let digit = Int(chars), presets.indices.contains(digit - 1) {
+                Task { await controller.scheduleMessage(at: presets[digit - 1].date()) }
+                return true
+            }
+            if isEditingDate { return false }
+            return flags == .command && event.keyCode == 36 ? true : !flags.contains(.command)
         }
 
         // 4. Strictly surface-scoped `⌘↵` Send (NEVER falls through to a hidden thread or filtered-out agent!)

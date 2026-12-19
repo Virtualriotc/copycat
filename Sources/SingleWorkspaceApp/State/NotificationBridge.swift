@@ -69,14 +69,14 @@ final class NotificationBridge: NSObject, UNUserNotificationCenterDelegate {
 
     /// A failed message must not go unnoticed because the user is in another app.
     /// Keeps the user's private reply text out of lock-screen / Notification Center banners.
-    func postNotSent(to recipient: String, reason: String, threadId: String) {
+    func postNotSent(to recipient: String, reason: String, threadId: String?) {
         guard isBundledApp, !isFrontmost else { return }
         let content = UNMutableNotificationContent()
         content.title = "Not sent to \(recipient)"
         content.subtitle = reason
         content.body = "Kept as a draft — click to open in Copycat."
         content.sound = .default
-        content.userInfo = ["threadId": threadId]
+        if let threadId { content.userInfo = ["threadId": threadId] }
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: "copycat-not-sent-\(UUID().uuidString)", content: content, trigger: nil)
         )

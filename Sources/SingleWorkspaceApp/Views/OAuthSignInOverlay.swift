@@ -163,6 +163,7 @@ struct ShortcutsHelpOverlay: View {
         ("U", "Toggle read / unread"),
         ("S", "Star / unstar"),
         ("R / ⌘↵", "Reply · Send (5s Undo on M365)"),
+        ("⌘⇧↵", "Send later"),
         ("E / L", "Mark done · Mute"),
         ("Z / ⌘Z", "Undo · ⌘⇧O Agents · ⌘⇧D Theme")
     ]

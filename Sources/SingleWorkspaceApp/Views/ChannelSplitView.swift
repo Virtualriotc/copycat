@@ -629,8 +629,18 @@ private struct ChannelSplitCard: View {
                     }
 
                     let hasSnooze = (row.snoozeUntil.map { $0 > Date() } ?? false)
-                    if row.whyBadge == "Mentioned" || folderTag != nil || hasSnooze || row.linkedThreadId != nil || (showHiddenReason && row.hiddenReason != nil) {
+                    let followUp = FollowUp.label(for: row)
+                    if row.whyBadge == "Mentioned" || followUp != nil || folderTag != nil || hasSnooze || row.linkedThreadId != nil || (showHiddenReason && row.hiddenReason != nil) {
                         HStack(spacing: 5) {
+                            if let followUp {
+                                Text(followUp)
+                                    .font(DreamFont.sans(10, weight: .medium))
+                                    .foregroundStyle(p.accentText)
+                                    .padding(.horizontal, 6)
+                                    .frame(height: 17)
+                                    .background(p.accentSoft)
+                                    .clipShape(Capsule())
+                            }
                             if row.whyBadge == "Mentioned" {
                                 Text("Mentioned")
                                     .font(DreamFont.sans(10, weight: .medium))

@@ -19,12 +19,30 @@ final class CopycatAppDelegate: NSObject, NSApplicationDelegate {
         guard !isPreparingToQuit else { return .terminateLater }
         isPreparingToQuit = true
         Task {
-            let canQuit = await controller.prepareToQuit(ask: Self.askAboutUnsentMessages)
+            let canQuit = await controller.prepareToQuit(
+                confirmScheduled: Self.confirmQuittingWithScheduled,
+                ask: Self.askAboutUnsentMessages
+            )
             isPreparingToQuit = false
             sender.reply(toApplicationShouldTerminate: canQuit)
             if !canQuit { showMainWindow() }
         }
         return .terminateLater
+    }
+
+    private static func confirmQuittingWithScheduled(_ messages: [ScheduledMessage]) -> Bool {
+        guard let next = messages.first else { return true }
+        let alert = NSAlert()
+        alert.messageText = messages.count == 1
+            ? "Your message to \(next.recipient) is scheduled for \(SendLater.label(for: next.sendAt))"
+            : "\(messages.count) messages are scheduled, the next one for \(SendLater.label(for: next.sendAt))"
+        alert.informativeText = messages.count == 1
+            ? "Copycat has to be running to send it. If you open it more than an hour late, the message comes back as a draft."
+            : "Copycat has to be running to send them. Any that are more than an hour late when you open it come back as drafts."
+        alert.addButton(withTitle: "Quit Anyway")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private static func askAboutUnsentMessages(_ recipients: [String]) -> QuitChoice {

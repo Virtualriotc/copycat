@@ -489,10 +489,54 @@ struct SettingsView: View {
                                 .tint(p.accent)
                         }
                         .padding(14)
+
+                        Divider().overlay(p.lineSubtle).padding(.horizontal, 14)
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Follow-up reminders")
+                                    .font(DreamFont.sans(13.5, weight: .medium))
+                                    .foregroundStyle(p.text)
+                                Text("Bring a Teams chat back to Needs reply when your question gets no answer in 3 working days.")
+                                    .font(DreamFont.sans(12))
+                                    .foregroundStyle(p.faint)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $controller.followUpRemindersEnabled)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .tint(p.accent)
+                        }
+                        .padding(14)
                     }
                     .background(p.appBg)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.line, lineWidth: 1))
+
+                    if controller.replyDrafter.isAvailable || LocalWriter.isAvailable {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Reply drafts")
+                                    .font(DreamFont.sans(13.5, weight: .medium))
+                                    .foregroundStyle(p.text)
+                                Text("Pick Yes, No, Later or Thanks and Apple's on-device model writes it out. Messages stay on this Mac, and you always press Send yourself.")
+                                    .font(DreamFont.sans(12))
+                                    .foregroundStyle(p.dim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Toggle("Reply drafts", isOn: Bindable(controller.replyDrafter).isEnabled)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .tint(p.accent)
+                        }
+                        .padding(14)
+                        .background(p.appBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.line, lineWidth: 1))
+                    }
 
                     // Triage rules
                     VStack(alignment: .leading, spacing: 10) {

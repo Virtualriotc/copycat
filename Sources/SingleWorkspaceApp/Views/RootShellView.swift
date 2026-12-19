@@ -119,6 +119,16 @@ struct RootShellView: View {
                     .transition(modalTransition)
             }
 
+            if controller.sendLaterTarget != nil {
+                SendLaterOverlay(controller: controller)
+                    .transition(modalTransition)
+            }
+
+            if controller.isScheduledListOpen {
+                ScheduledMessagesOverlay(controller: controller)
+                    .transition(modalTransition)
+            }
+
             if controller.isNewAgentModalOpen {
                 NewOrcaAgentOverlay(controller: controller)
                     .transition(modalTransition)
@@ -429,6 +439,19 @@ struct RootShellView: View {
                     active: active
                 ) {
                     controller.selectStarred()
+                }
+            }
+
+            if !controller.scheduledMessages.isEmpty {
+                SidebarSubRow(
+                    icon: "clock",
+                    iconColor: palette.dim,
+                    label: "Scheduled",
+                    count: controller.scheduledMessages.count,
+                    active: controller.isScheduledListOpen
+                ) {
+                    controller.dismissAllOverlays()
+                    controller.isScheduledListOpen = true
                 }
             }
 

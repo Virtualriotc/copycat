@@ -21,6 +21,8 @@ struct UnsentDrafts: Codable, Equatable, Sendable {
     var unifiedComposer: String = ""
     var compose: [ComposeDraft] = []
     var inFlight: [InFlight] = []
+    /// Optional, because drafts saved by an older version don't have it.
+    var scheduled: [ScheduledMessage]?
 }
 
 /// The user's answer when quitting with messages still in their undo window.

@@ -1009,6 +1009,30 @@ public actor LocalDatabase {
         return woken
     }
 
+    /// Chats in Waiting where your last message is a question old enough to follow up on.
+    public func chatsDueForFollowUp(now: Date = Date()) throws -> [ThreadDetail] {
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        let sql = """
+        SELECT id FROM threads
+        WHERE source = 'teams' AND bucket = 'in_progress' AND reply_state = 'you_replied'
+          AND snooze_until IS NULL AND COALESCE(recipient_type, '') <> 'channel' AND updated_at > ?
+        ORDER BY updated_at DESC;
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw DatabaseError.prepareFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        sqlite3_bind_double(stmt, 1, now.timeIntervalSince1970 - FollowUp.maxAge)
+        var due: [ThreadDetail] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let id = colText(stmt, 0), let detail = try fetchThreadDetail(id: id),
+                  let last = detail.messages.last, FollowUp.isDue(last, now: now) else { continue }
+            due.append(detail)
+        }
+        return due
+    }
+
     /// Links a human conversation (Teams / Outlook) bidirectionally with an Orca agent session,
     /// cleanly clearing any previous dangling reciprocal link so stale agents remain prunable.
     public func linkThreads(humanThreadId: String, agentThreadId: String?) throws {
@@ -1529,10 +1553,17 @@ public actor LocalDatabase {
           AND is_starred = 0
           AND folder_id IS NULL
           AND snooze_until IS NULL
-          AND linked_thread_id IS NULL;
+          AND linked_thread_id IS NULL
+          AND NOT (
+              source = 'teams' AND reply_state = 'you_replied' AND bucket IN ('in_progress', 'needs_you')
+              AND updated_at > ?
+              AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND m.is_from_user = 1 AND m.body LIKE '%?%')
+          );
         """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return ids }
         bindText(stmt, 1, source.rawValue)
+        // A chat waiting for an answer is quiet, so it leaves the newest chats a sync returns. Keep it until it's due.
+        sqlite3_bind_double(stmt, 2, Date().timeIntervalSince1970 - FollowUp.maxAge)
         while sqlite3_step(stmt) == SQLITE_ROW {
             if let id = colText(stmt, 0) { ids.append(id) }
         }

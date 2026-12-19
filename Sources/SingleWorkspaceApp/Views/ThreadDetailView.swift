@@ -69,12 +69,17 @@ struct ThreadDetailView: View {
                 .frame(height: 20)
                 .allowsHitTesting(false)
 
-                replyComposer
-                    .frame(maxWidth: 720)
-                    .padding(.horizontal, embeddedInSplit ? 26 : 44)
-                    .padding(.bottom, 14)
-                    .frame(maxWidth: .infinity)
-                    .background(p.appBg)
+                VStack(spacing: 0) {
+                    if !isAgentThread {
+                        ReplyDraftRow(controller: controller, thread: thread)
+                    }
+                    replyComposer
+                }
+                .frame(maxWidth: 720)
+                .padding(.horizontal, embeddedInSplit ? 26 : 44)
+                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity)
+                .background(p.appBg)
             }
         }
         .onChange(of: controller.focusComposerToken) { _, _ in
@@ -382,7 +387,12 @@ struct ThreadDetailView: View {
                     .foregroundStyle(p.faint)
                     .lineLimit(1)
 
-                if thread.summary.replyState != .none {
+                if let followUp = FollowUp.label(for: thread.summary) {
+                    Text("·").foregroundStyle(p.faint)
+                    Text(followUp)
+                        .font(DreamFont.sans(11.5, weight: .medium))
+                        .foregroundStyle(p.accentText)
+                } else if thread.summary.replyState != .none {
                     Text("·").foregroundStyle(p.faint)
                     replyStatusLabel(thread.summary.replyState)
                 }
@@ -1355,7 +1365,16 @@ struct ThreadDetailView: View {
             return "Reply to \(target)…"
         }()
 
-        return VStack(spacing: 0) {
+        return VStack(spacing: 6) {
+            ForEach(controller.scheduledMessages(for: thread.id)) { message in
+                ScheduledMessageBanner(controller: controller, message: message)
+            }
+            composerBox(binding: binding, canSend: canSend, placeholder: placeholder)
+        }
+    }
+
+    private func composerBox(binding: Binding<String>, canSend: Bool, placeholder: String) -> some View {
+        VStack(spacing: 0) {
             // Quick prompt chips when an Orca agent is waiting/blocked (pre-fills composer, zero auto-send!)
             if isAgentThread && (thread.summary.agentState == .waiting || thread.summary.agentState == .blocked) && controller.agentReplyText.isEmpty {
                 HStack(spacing: 6) {
@@ -1425,6 +1444,10 @@ struct ThreadDetailView: View {
                     .foregroundStyle(p.text)
                     .lineLimit(1...5)
                     .focused($composerFocused)
+
+                if !isAgentThread {
+                    SendLaterButton(enabled: canSend && controller.m365Auth.signedIn) { controller.openSendLater() }
+                }
 
                 Button {
                     if isAgentThread {

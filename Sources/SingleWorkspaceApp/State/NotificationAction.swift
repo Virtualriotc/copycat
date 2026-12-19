@@ -75,7 +75,7 @@ extension WorkspaceController {
         case .snoozeUntilTomorrow:
             await snoozeThread(threadId, preset: .tomorrowMorning)
         case .reply(let text):
-            await replyFromNotification(text, threadId: threadId)
+            await sendReplyInBackground(text, threadId: threadId)
         case .undoSend(let actionId):
             await undoSend(actionId: actionId)
             if !isOAuthModalVisible {

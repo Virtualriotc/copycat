@@ -29,6 +29,9 @@ struct InboxListView: View {
             if !controller.m365Auth.signedIn && (controller.destination == .teams || controller.destination == .outlook || isAllInboxRoot) {
                 m365ConnectBanner
             }
+            if isAllInboxRoot, let catchUp = controller.currentCatchUp {
+                CatchUpPanel(controller: controller, catchUp: catchUp)
+            }
             rowsContent
         }
         .background(p.appBg)
@@ -937,6 +940,11 @@ private struct InboxRowView: View {
                         Text("Working")
                             .font(DreamFont.sans(11))
                             .foregroundStyle(p.accentText)
+                    } else if let followUp = FollowUp.label(for: row) {
+                        Text(followUp)
+                            .font(DreamFont.sans(11, weight: .medium))
+                            .foregroundStyle(p.accentText)
+                            .fixedSize()
                     } else if row.replyState == .youReplied {
                         Text("Replied")
                             .font(DreamFont.sans(11))

@@ -768,22 +768,9 @@ struct QuickComposeOverlay: View {
                         }
                         Spacer()
 
-                        let canSend: Bool = {
-                            guard controller.m365Auth.signedIn else { return false }
-                            if isForwardMode {
-                                return forwardTo.contains("@")
-                            }
-                            guard !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                                return false
-                            }
-                            if draft.channel == .outlook {
-                                return draft.to.contains("@")
-                            }
-                            if draft.teamsMode == .newDM {
-                                return draft.teamsDMRecipient.contains("@")
-                            }
-                            return !draft.teamsThreadId.isEmpty && !controller.isSending(threadId: draft.teamsThreadId)
-                        }()
+                        let canSend: Bool = isForwardMode
+                            ? (controller.m365Auth.signedIn && forwardTo.contains("@"))
+                            : controller.canSendComposeDraft
 
                         if !isForwardMode && !draft.isEmpty {
                             Button("Discard") { controller.discardComposeDraft() }
@@ -791,6 +778,10 @@ struct QuickComposeOverlay: View {
                                 .foregroundStyle(p.dim)
                                 .buttonStyle(DreamPressButtonStyle())
                                 .help("Delete this draft. Esc keeps it")
+                        }
+
+                        if !isForwardMode {
+                            SendLaterButton(enabled: canSend) { controller.openSendLater() }
                         }
 
                         Button {
@@ -805,7 +796,7 @@ struct QuickComposeOverlay: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
                         .buttonStyle(DreamPressButtonStyle())
-                        .disabled(!canSend)
+                        .disabled(!canSend || controller.sendLaterTarget != nil)
                         .keyboardShortcut(.return, modifiers: .command)
                     }
                     .padding(.top, 4)

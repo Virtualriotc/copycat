@@ -106,6 +106,10 @@ struct CommandPaletteView: View {
                 controller.closePalette()
                 controller.startNewLabel()
             },
+            PaletteCommand(id: "cmd-catch-up", label: "Catch up on the last 24 hours", hotkey: "") {
+                controller.closePalette()
+                controller.openLastDayCatchUp()
+            },
             PaletteCommand(id: "cmd-starred", label: "Go to Starred", hotkey: "") {
                 controller.closePalette()
                 controller.selectStarred()
