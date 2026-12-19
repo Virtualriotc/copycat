@@ -699,7 +699,7 @@ public actor M365MCPClient {
     public func fetchMyProfile(forceRefresh: Bool = false) async throws -> M365UserProfile {
         if !forceRefresh, let cachedProfile { return cachedProfile }
         let json = try await callM365(op: "graphs__get_my_profile", args: [:])
-        guard let id = json["id"] as? String else {
+        guard let id = (json["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
             throw M365MCPError.serverToolError("Could not read Microsoft 365 profile ID.")
         }
         let name = (json["displayName"] as? String) ?? "You"
@@ -1100,11 +1100,14 @@ public actor M365MCPClient {
     private func syncOutlookMail(profile: M365UserProfile, limit: Int) async throws -> [ThreadDetail] {
         let items: [[String: Any]]
         let fetchedFromInboxFolder: Bool
-        if let folderResp = try? await callM365(op: "graphs__list_folder_mail", args: ["folderId": "inbox", "top": limit]),
-           let folderItems = folderResp["value"] as? [[String: Any]] {
-            items = folderItems
+        do {
+            let folderResp = try await callM365(op: "graphs__list_folder_mail", args: ["folderId": "inbox", "top": limit])
+            items = folderResp["value"] as? [[String: Any]] ?? []
             fetchedFromInboxFolder = true
-        } else {
+        } catch {
+            let msg = error.localizedDescription.lowercased()
+            let unsupported = msg.contains("unknown") || msg.contains("not found") || msg.contains("unsupported") || msg.contains("no such")
+            guard unsupported else { throw error }
             let mailResp = try await callM365(op: "graphs__list_mail", args: ["top": limit])
             items = mailResp["value"] as? [[String: Any]] ?? []
             fetchedFromInboxFolder = false
@@ -1444,6 +1447,23 @@ public actor M365MCPClient {
         do {
             let profile = try await fetchMyProfile()
             let myIdentifier = profile.id.isEmpty ? profile.email : profile.id
+            guard !myIdentifier.isEmpty else {
+                return ExternalDeliveryResult(delivered: false, message: "Could not resolve your Microsoft 365 user ID.")
+            }
+            let isSelf = (!profile.email.isEmpty && cleanEmail.caseInsensitiveCompare(profile.email) == .orderedSame)
+                || cleanEmail == profile.id
+            if isSelf {
+                let selfResp = try await callM365(op: "graphs__resolve_self_chat", args: [:])
+                guard let chatId = (selfResp["id"] as? String) ?? (selfResp["chatId"] as? String), !chatId.isEmpty else {
+                    return ExternalDeliveryResult(delivered: false, message: "Could not resolve your Teams Notes to self chat.")
+                }
+                return await sendTeamsMessage(
+                    chatId: chatId,
+                    recipientType: "self",
+                    recipientTarget: "Yourself",
+                    text: text
+                )
+            }
             let createResp = try await callM365(op: "graphs__create_chat", args: [
                 "chatType": "oneOnOne",
                 "memberUserIds": [myIdentifier, cleanEmail]

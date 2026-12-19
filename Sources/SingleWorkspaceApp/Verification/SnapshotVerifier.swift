@@ -104,6 +104,11 @@ enum SnapshotVerifier {
         }
         await capture("02b-teams-split-light.png")
 
+        if publicDemo {
+            await controller.openThread(id: "teams-live-demo-mention")
+            await capture("33-teams-group-chat-light.png")
+        }
+
         // 3. Agents — By Project (Live Working Agent with Auto-Expanded Cleaned Terminal, Light)
         controller.destination = .agents
         controller.orcaViewMode = .agentChats
@@ -288,6 +293,11 @@ enum SnapshotVerifier {
                 await controller.openThread(id: firstTeams)
             }
             await capture("20-teams-split-dark.png")
+
+            if publicDemo {
+                await controller.openThread(id: "teams-live-demo-mention")
+                await capture("34-teams-group-chat-dark.png")
+            }
 
             // 22 & 23. Settings (Light & Dark)
             controller.selectSettingsView()
@@ -515,6 +525,11 @@ enum SnapshotVerifier {
                 ),
                 whereLabel: "Platform Engineering on Microsoft Teams",
                 messages: [
+                    MessageItem(id: "gm0", threadId: "teams-live-demo-mention", authorName: "Maya Chen", isFromUser: false, body: "Heads up — FTS5 index rebuild took 4ms on 12k rows after switching to WAL mode.", timestamp: now.addingTimeInterval(-1980)),
+                    MessageItem(id: "gm1a", threadId: "teams-live-demo-mention", authorName: "Sam Patel", isFromUser: false, body: "Nice, that's way faster than expected.", timestamp: now.addingTimeInterval(-1820)),
+                    MessageItem(id: "gm1b", threadId: "teams-live-demo-mention", authorName: "Sam Patel", isFromUser: false, body: "I also checked memory overhead — stayed flat around 48 MB.", timestamp: now.addingTimeInterval(-1780)),
+                    MessageItem(id: "gm1c", threadId: "teams-live-demo-mention", authorName: "You", isFromUser: true, body: "Awesome, make sure the schema migration keeps existing drafts intact.", timestamp: now.addingTimeInterval(-1560)),
+                    MessageItem(id: "gm1d", threadId: "teams-live-demo-mention", authorName: "Priya Nair", isFromUser: false, body: "Verified with the upgrade test suite — zero data loss on relaunch.", timestamp: now.addingTimeInterval(-1440)),
                     MessageItem(id: "gm1", threadId: "teams-live-demo-mention", authorName: "Sam Patel", isFromUser: false, body: "@Jordan quick sanity check on the SQLite FTS5 migration PR?", timestamp: now.addingTimeInterval(-1320))
                 ]
             ),

@@ -76,6 +76,17 @@ struct ConnectionsView: View {
                                     .buttonStyle(.plain)
 
                                     Button("Sign out") {
+                                        if !controller.scheduledMessages.isEmpty {
+                                            let count = controller.scheduledMessages.count
+                                            let alert = NSAlert()
+                                            alert.messageText = count == 1
+                                                ? "Sign out and cancel 1 scheduled message?"
+                                                : "Sign out and cancel \(count) scheduled messages?"
+                                            alert.informativeText = "Signing out clears cached Teams & Outlook data, drafts, and scheduled messages from this Mac."
+                                            alert.addButton(withTitle: "Sign Out")
+                                            alert.addButton(withTitle: "Cancel")
+                                            guard alert.runModal() == .alertFirstButtonReturn else { return }
+                                        }
                                         Task { await controller.signOutM365() }
                                     }
                                     .font(DreamFont.sans(12))
@@ -359,16 +370,36 @@ struct SettingsView: View {
                     .font(DreamFont.sans(16, weight: .medium))
                     .foregroundStyle(p.text)
                 Spacer()
-                Button("Setup Guide") {
-                    controller.reopenOnboarding()
+                HStack(spacing: 8) {
+                    Button {
+                        controller.openGitHubFeedback()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "bubble.left.and.exclamationmark.bubble.right")
+                                .font(.system(size: 10.5))
+                            Text("Feedback / Issue")
+                        }
+                        .font(DreamFont.sans(12))
+                        .foregroundStyle(p.dim)
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(p.wash)
+                        .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                    }
+                    .buttonStyle(DreamPressButtonStyle())
+                    .help("Report a bug or suggest a feature on GitHub")
+
+                    Button("Setup Guide") {
+                        controller.reopenOnboarding()
+                    }
+                    .font(DreamFont.sans(12))
+                    .foregroundStyle(p.dim)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(p.wash)
+                    .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                    .buttonStyle(.plain)
                 }
-                .font(DreamFont.sans(12))
-                .foregroundStyle(p.dim)
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                .background(p.wash)
-                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
-                .buttonStyle(.plain)
             }
             .frame(height: 52)
             .padding(.horizontal, 20)

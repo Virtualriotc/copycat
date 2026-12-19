@@ -83,7 +83,7 @@ struct MenuBarPopoverView: View {
                             .foregroundStyle(p.faint)
                     }
                     Spacer()
-                    if let joinStr = meeting.joinUrl, let url = URL(string: joinStr) {
+                    if let url = SafeURL.httpURL(from: meeting.joinUrl) {
                         Button("Join ↗") {
                             NSWorkspace.shared.open(url)
                         }
@@ -132,7 +132,8 @@ struct MenuBarPopoverView: View {
                             }
                             Spacer(minLength: 4)
                             Button {
-                                Task { await controller.markDone(threadId: row.id) }
+                                // Keep Menu Bar popover Done local-only (no visible 5s Undo banner inside the popover).
+                                Task { await controller.markDone(threadId: row.id, allowRemoteArchive: false) }
                             } label: {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 10, weight: .semibold))

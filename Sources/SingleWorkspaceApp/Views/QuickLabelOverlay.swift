@@ -90,56 +90,58 @@ struct QuickLabelOverlay: View {
                 }
 
                 // Scrollable Labels & Smart Suggestions (bounded height for 580pt min window)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if !matchingFolders.isEmpty {
-                            Text("YOUR LABELS")
-                                .font(DreamFont.mono(9.5, weight: .medium))
-                                .tracking(0.8)
-                                .foregroundStyle(p.faint)
-                                .padding(.horizontal, 16)
-                                .padding(.top, 8)
-                                .padding(.bottom, 2)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if !matchingFolders.isEmpty {
+                                Text("YOUR LABELS")
+                                    .font(DreamFont.mono(9.5, weight: .medium))
+                                    .tracking(0.8)
+                                    .foregroundStyle(p.faint)
+                                    .padding(.horizontal, 16)
+                                    .padding(.top, 8)
+                                    .padding(.bottom, 2)
 
-                            let clampedIdx = max(0, min(matchingFolders.count - 1, controller.quickLabelSelectedIndex))
-                            ForEach(Array(matchingFolders.enumerated()), id: \.element.id) { idx, folder in
-                                let assigned = targetRow.folderId == folder.id
-                                let highlighted = idx == clampedIdx
-                                Button {
-                                    Task {
-                                        await controller.applyQuickLabel(
-                                            row: targetRow,
-                                            folderId: assigned ? nil : folder.id,
-                                            rememberRule: !assigned && rememberForFuture
-                                        )
-                                    }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Circle()
-                                            .fill(folder.swatchColor(in: p))
-                                            .frame(width: 8, height: 8)
-                                        Text(folder.name)
-                                            .font(DreamFont.sans(13, weight: (assigned || highlighted) ? .medium : .regular))
-                                            .foregroundStyle(p.text)
-                                        Spacer()
-                                        if assigned {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 11, weight: .semibold))
-                                                .foregroundStyle(p.accent)
+                                let clampedIdx = max(0, min(matchingFolders.count - 1, controller.quickLabelSelectedIndex))
+                                ForEach(Array(matchingFolders.enumerated()), id: \.element.id) { idx, folder in
+                                    let assigned = targetRow.folderId == folder.id
+                                    let highlighted = idx == clampedIdx
+                                    Button {
+                                        Task {
+                                            await controller.applyQuickLabel(
+                                                row: targetRow,
+                                                folderId: assigned ? nil : folder.id,
+                                                rememberRule: !assigned && rememberForFuture
+                                            )
                                         }
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Circle()
+                                                .fill(folder.swatchColor(in: p))
+                                                .frame(width: 8, height: 8)
+                                            Text(folder.name)
+                                                .font(DreamFont.sans(13, weight: (assigned || highlighted) ? .medium : .regular))
+                                                .foregroundStyle(p.text)
+                                            Spacer()
+                                            if assigned {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(p.accent)
+                                            }
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 33)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(highlighted ? p.rowSelected : (assigned ? p.wash : Color.clear))
+                                        )
+                                        .padding(.horizontal, 8)
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 33)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .fill(highlighted ? p.rowSelected : (assigned ? p.wash : Color.clear))
-                                    )
-                                    .padding(.horizontal, 8)
-                                    .contentShape(Rectangle())
+                                    .buttonStyle(DreamPressButtonStyle(scale: 0.99))
+                                    .id("ql-\(idx)")
                                 }
-                                .buttonStyle(DreamPressButtonStyle(scale: 0.99))
                             }
-                        }
 
                         if !trimmedQuery.isEmpty && !exactFolderMatch {
                             Button {
@@ -184,36 +186,38 @@ struct QuickLabelOverlay: View {
                             .padding(.top, 8)
                             .padding(.bottom, 4)
 
-                        HStack(spacing: 6) {
-                            ForEach(suggestions, id: \.self) { label in
-                                Button {
-                                    Task {
-                                        await controller.createAndApplyQuickLabel(
-                                            row: targetRow,
-                                            name: label,
-                                            rememberRule: rememberForFuture
-                                        )
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(suggestions, id: \.self) { label in
+                                    Button {
+                                        Task {
+                                            await controller.createAndApplyQuickLabel(
+                                                row: targetRow,
+                                                name: label,
+                                                rememberRule: rememberForFuture
+                                            )
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "sparkles")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(p.accent)
+                                            Text(label)
+                                                .font(DreamFont.sans(12, weight: .medium))
+                                                .foregroundStyle(p.text)
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.horizontal, 9)
+                                        .frame(height: 26)
+                                        .background(p.wash)
+                                        .clipShape(Capsule())
+                                        .overlay(Capsule().strokeBorder(p.line, lineWidth: 1))
                                     }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "sparkles")
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(p.accent)
-                                        Text(label)
-                                            .font(DreamFont.sans(12, weight: .medium))
-                                            .foregroundStyle(p.text)
-                                    }
-                                    .padding(.horizontal, 9)
-                                    .frame(height: 26)
-                                    .background(p.wash)
-                                    .clipShape(Capsule())
-                                    .overlay(Capsule().strokeBorder(p.line, lineWidth: 1))
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
-                            Spacer()
+                            .padding(.horizontal, 16)
                         }
-                        .padding(.horizontal, 16)
                         .padding(.bottom, 6)
                     }
 
@@ -237,6 +241,11 @@ struct QuickLabelOverlay: View {
                     }
                 }
                 .padding(.bottom, 6)
+                }
+                .onChange(of: controller.quickLabelSelectedIndex) { _, nextIdx in
+                    let clamped = max(0, min(matchingFolders.count - 1, nextIdx))
+                    proxy.scrollTo("ql-\(clamped)", anchor: .center)
+                }
                 }
                 .frame(maxHeight: 240)
 
@@ -287,8 +296,13 @@ struct QuickLabelOverlay: View {
         if !matchingFolders.isEmpty {
             let clamped = max(0, min(matchingFolders.count - 1, controller.quickLabelSelectedIndex))
             let picked = matchingFolders[clamped]
+            let assigned = targetRow.folderId == picked.id
             Task {
-                await controller.applyQuickLabel(row: targetRow, folderId: picked.id, rememberRule: rememberForFuture)
+                await controller.applyQuickLabel(
+                    row: targetRow,
+                    folderId: assigned ? nil : picked.id,
+                    rememberRule: !assigned && rememberForFuture
+                )
             }
         } else if !trimmedQuery.isEmpty {
             let name = trimmedQuery

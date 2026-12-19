@@ -30,58 +30,56 @@ struct ThreadDetailView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            VStack(spacing: 0) {
-                topActionBar
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        headerBlock
-                        if isAgentThread {
-                            orcaControlStrip
-                        }
-                        if let linked = linkedRow {
-                            linkedThreadBanner(linked)
-                        }
-                        if isAgentThread {
-                            agentContent
-                        } else {
-                            humanMessagesContent
-                        }
+        VStack(spacing: 0) {
+            topActionBar
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    headerBlock
+                    if isAgentThread {
+                        orcaControlStrip
                     }
-                    .frame(maxWidth: 720, alignment: .leading)
-                    .padding(.horizontal, embeddedInSplit ? 26 : 44)
-                    .padding(.top, 18)
-                    .padding(.bottom, 134)
-                    .frame(maxWidth: .infinity)
-                }
-                .modifier(LatestMessageAnchor(enabled: opensAtLatestMessage))
-                .id(thread.id)
-            }
-            .background(p.appBg)
-
-            // Bottom gradient scrim + clean calm composer
-            VStack(spacing: 0) {
-                LinearGradient(
-                    colors: [p.appBg.opacity(0), p.appBg],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 20)
-                .allowsHitTesting(false)
-
-                VStack(spacing: 0) {
-                    if !isAgentThread {
-                        ReplyDraftRow(controller: controller, thread: thread)
+                    if let linked = linkedRow {
+                        linkedThreadBanner(linked)
                     }
-                    replyComposer
+                    if isAgentThread {
+                        agentContent
+                    } else {
+                        humanMessagesContent
+                    }
                 }
-                .frame(maxWidth: 720)
+                .frame(maxWidth: 720, alignment: .leading)
                 .padding(.horizontal, embeddedInSplit ? 26 : 44)
-                .padding(.bottom, 14)
+                .padding(.top, 18)
+                .padding(.bottom, 20)
                 .frame(maxWidth: .infinity)
-                .background(p.appBg)
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [p.appBg.opacity(0), p.appBg],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 14)
+                    .allowsHitTesting(false)
+
+                    VStack(spacing: 0) {
+                        if !isAgentThread {
+                            ReplyDraftRow(controller: controller, thread: thread)
+                        }
+                        replyComposer
+                    }
+                    .frame(maxWidth: 720)
+                    .padding(.horizontal, embeddedInSplit ? 26 : 44)
+                    .padding(.bottom, 14)
+                    .frame(maxWidth: .infinity)
+                    .background(p.appBg)
+                }
+            }
+            .modifier(LatestMessageAnchor(enabled: opensAtLatestMessage))
+            .id(thread.id)
         }
+        .background(p.appBg)
         .onChange(of: controller.focusComposerToken) { _, _ in
             composerFocused = true
         }
@@ -224,7 +222,7 @@ struct ThreadDetailView: View {
                     .help("Hand off to an Orca coding agent (A / ⌘⇧A)")
                 }
 
-                if let urlStr = thread.summary.webUrl, let url = URL(string: urlStr) {
+                if thread.summary.source != .outlook, let url = SafeURL.httpURL(from: thread.summary.webUrl) {
                     Button {
                         NSWorkspace.shared.open(url)
                     } label: {
@@ -252,8 +250,9 @@ struct ThreadDetailView: View {
                         Text(folder.name)
                             .font(DreamFont.sans(11.5, weight: .medium))
                             .foregroundStyle(p.text)
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 8)
                     .frame(height: 26)
                     .background(p.wash)
                     .clipShape(Capsule())
@@ -270,35 +269,12 @@ struct ThreadDetailView: View {
             .fixedSize(horizontal: true, vertical: false)
             .help("Quick label (F)")
 
-            CircleActionButton(
-                icon: "clock",
-                tooltip: "Snooze until… (H)",
-                isActive: thread.summary.snoozeUntil != nil
-            ) {
-                controller.openSnoozePicker(for: thread.summary)
-            }
-
-            CircleActionButton(
-                icon: thread.summary.isUnread ? "envelope.open" : "envelope.badge",
-                tooltip: thread.summary.isUnread ? "Mark read (U)" : "Mark unread (U)"
-            ) {
-                Task { await controller.toggleUnread(threadId: thread.id) }
-            }
-
-            CircleActionButton(
-                icon: thread.summary.isStarred ? "star.fill" : "star",
-                tooltip: thread.summary.isStarred ? "Unstar (S)" : "Star (S)",
-                isActive: thread.summary.isStarred,
-                activeColor: Color(hex: 0xD99018)
-            ) {
-                Task { await controller.toggleStar(threadId: thread.id) }
-            }
-
-            CircleActionButton(icon: "checkmark", tooltip: "Mark done (E)") {
-                Task { await controller.markDone(threadId: thread.id) }
-            }
-
             if thread.summary.source == .outlook {
+                // Keep primary Outlook controls inside 340pt at 900px min-width; fold secondary actions cleanly into `•••`
+                CircleActionButton(icon: "checkmark", tooltip: "Mark done (E)") {
+                    Task { await controller.markDone(threadId: thread.id) }
+                }
+
                 CircleActionButton(icon: "archivebox", tooltip: "Archive in Outlook (⇧E)") {
                     Task { await controller.archiveOutlookEmail(threadId: thread.id) }
                 }
@@ -307,32 +283,68 @@ struct ThreadDetailView: View {
                     controller.openForwardCompose(for: thread)
                 }
 
+                CircleActionButton(
+                    icon: "trash",
+                    tooltip: "Delete in Outlook (⌘⌫)",
+                    hoverColor: p.danger
+                ) {
+                    Task { await controller.deleteOutlookEmail(threadId: thread.id) }
+                }
+
                 Menu {
-                    Button("Archive") {
-                        Task { await controller.archiveOutlookEmail(threadId: thread.id) }
+                    Button(thread.summary.isStarred ? "Unstar (S)" : "Star (S)") {
+                        Task { await controller.toggleStar(threadId: thread.id) }
                     }
-                    if !controller.outlookMailFolders.isEmpty {
-                        Divider()
-                        ForEach(controller.outlookMailFolders) { folder in
-                            Button(folder.displayName) {
+                    Button(thread.summary.isUnread ? "Mark read (U)" : "Mark unread (U)") {
+                        Task { await controller.toggleUnread(threadId: thread.id) }
+                    }
+                    Button("Snooze until… (H)") {
+                        controller.openSnoozePicker(for: thread.summary)
+                    }
+                    Menu("Move to Outlook folder") {
+                        Button("Archive") {
+                            Task { await controller.archiveOutlookEmail(threadId: thread.id) }
+                        }
+                        let extraFolders = controller.outlookMailFolders.filter {
+                            $0.displayName.caseInsensitiveCompare("Archive") != .orderedSame
+                        }
+                        if !extraFolders.isEmpty {
+                            Divider()
+                            ForEach(extraFolders) { folder in
+                                Button(folder.displayName) {
+                                    Task {
+                                        await controller.moveOutlookEmail(
+                                            threadId: thread.id,
+                                            destinationId: folder.id,
+                                            destinationLabel: folder.displayName
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Divider()
+                            Button("Load Outlook folders…") {
                                 Task {
-                                    await controller.moveOutlookEmail(
-                                        threadId: thread.id,
-                                        destinationId: folder.id,
-                                        destinationLabel: folder.displayName
-                                    )
+                                    await controller.loadOutlookMailFolders(forceRefresh: true)
+                                    if controller.outlookMailFolders.isEmpty {
+                                        controller.showToast(ToastPayload(message: "Could not load Outlook folders — check Connections", isError: true))
+                                    }
                                 }
                             }
                         }
-                    } else {
-                        Divider()
-                        Button("Load Outlook folders…") {
-                            Task { await controller.loadOutlookMailFolders(forceRefresh: true) }
+                    }
+                    if let url = SafeURL.httpURL(from: thread.summary.webUrl) {
+                        Button("Open in Outlook") {
+                            NSWorkspace.shared.open(url)
                         }
                     }
+                    Divider()
+                    Button("Mute (L)") {
+                        Task { await controller.snoozeLater(threadId: thread.id) }
+                    }
                 } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 11, weight: .medium))
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(p.dim)
                         .frame(width: 27, height: 27)
                         .clipShape(Circle())
@@ -341,25 +353,44 @@ struct ThreadDetailView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("Move to Outlook folder")
+                .help("More email actions")
                 .onAppear {
                     if controller.outlookMailFolders.isEmpty && controller.m365Auth.signedIn {
                         Task { await controller.loadOutlookMailFolders() }
                     }
                 }
+            } else {
+                CircleActionButton(
+                    icon: "clock",
+                    tooltip: "Snooze until… (H)",
+                    isActive: thread.summary.snoozeUntil != nil
+                ) {
+                    controller.openSnoozePicker(for: thread.summary)
+                }
 
                 CircleActionButton(
-                    icon: "trash",
-                    tooltip: "Delete in Outlook (⌘⌫)",
-                    isActive: false,
-                    activeColor: p.danger
+                    icon: thread.summary.isUnread ? "envelope.open" : "envelope.badge",
+                    tooltip: thread.summary.isUnread ? "Mark read (U)" : "Mark unread (U)"
                 ) {
-                    Task { await controller.deleteOutlookEmail(threadId: thread.id) }
+                    Task { await controller.toggleUnread(threadId: thread.id) }
                 }
-            }
 
-            CircleActionButton(icon: "bell.slash", tooltip: "Mute (L)") {
-                Task { await controller.snoozeLater(threadId: thread.id) }
+                CircleActionButton(
+                    icon: thread.summary.isStarred ? "star.fill" : "star",
+                    tooltip: thread.summary.isStarred ? "Unstar (S)" : "Star (S)",
+                    isActive: thread.summary.isStarred,
+                    activeColor: Color(hex: 0xD99018)
+                ) {
+                    Task { await controller.toggleStar(threadId: thread.id) }
+                }
+
+                CircleActionButton(icon: "checkmark", tooltip: "Mark done (E)") {
+                    Task { await controller.markDone(threadId: thread.id) }
+                }
+
+                CircleActionButton(icon: "bell.slash", tooltip: "Mute (L)") {
+                    Task { await controller.snoozeLater(threadId: thread.id) }
+                }
             }
         }
         .frame(height: embeddedInSplit ? 46 : 52)
@@ -387,7 +418,7 @@ struct ThreadDetailView: View {
                     .foregroundStyle(p.faint)
                     .lineLimit(1)
 
-                if let followUp = FollowUp.label(for: thread.summary) {
+                if controller.followUpRemindersEnabled, let followUp = FollowUp.label(for: thread.summary) {
                     Text("·").foregroundStyle(p.faint)
                     Text(followUp)
                         .font(DreamFont.sans(11.5, weight: .medium))
@@ -582,9 +613,10 @@ struct ThreadDetailView: View {
                                     .background(p.wash)
                                     .clipShape(Capsule())
                                 } else {
+                                    let openableURL = SafeURL.httpURL(from: thread.summary.webUrl)
                                     ForEach(controller.activeThreadAttachments.prefix(4)) { att in
                                         Button {
-                                            if let urlStr = thread.summary.webUrl, let url = URL(string: urlStr) {
+                                            if let url = openableURL {
                                                 NSWorkspace.shared.open(url)
                                             }
                                         } label: {
@@ -604,7 +636,8 @@ struct ThreadDetailView: View {
                                             .clipShape(Capsule())
                                         }
                                         .buttonStyle(DreamPressButtonStyle())
-                                        .help("Open email in Outlook to view attachment")
+                                        .disabled(openableURL == nil)
+                                        .help(openableURL == nil ? att.name : "Open email in Outlook to view attachment")
                                     }
                                 }
                                 Spacer()
@@ -629,42 +662,140 @@ struct ThreadDetailView: View {
         }
     }
 
+    private struct SpeakerTurnGroup: Identifiable {
+        let id: String
+        let authorName: String
+        let isFromUser: Bool
+        let timestamp: Date
+        let messages: [MessageItem]
+    }
+
+    private struct SubtleSpeakerTone {
+        let name: Color
+        let avatarTint: Color
+        let stripe: Color
+        let wash: Color
+    }
+
+    /// Six ultra-restrained architectural mineral tones (zero neon/rainbow) for distinguishing
+    /// speakers in Teams group chats & channels while keeping message body text pure neutral.
+    private func subtleSpeakerTone(for authorName: String) -> SubtleSpeakerTone {
+        let lightNames: [UInt32] = [0x3B5373, 0x3D6357, 0x7A543E, 0x5D4B73, 0x365E6B, 0x6E5D3B]
+        let darkNames:  [UInt32] = [0x9BB5D6, 0x94C2B2, 0xD4AE96, 0xBCA9D4, 0x92BCC9, 0xCAB994]
+        let hash = abs(authorName.lowercased().unicodeScalars.reduce(0) { $0 &* 31 &+ Int($1.value) })
+        let idx = hash % lightNames.count
+        let hex = p.isDark ? darkNames[idx] : lightNames[idx]
+        let base = Color(hex: hex)
+        return SubtleSpeakerTone(
+            name: base,
+            avatarTint: base,
+            stripe: base.opacity(p.isDark ? 0.50 : 0.42),
+            wash: base.opacity(p.isDark ? 0.055 : 0.032)
+        )
+    }
+
+    private var groupedTeamsTurns: [SpeakerTurnGroup] {
+        var groups: [SpeakerTurnGroup] = []
+        for msg in thread.messages {
+            if let last = groups.last,
+               last.isFromUser == msg.isFromUser,
+               last.authorName.caseInsensitiveCompare(msg.authorName) == .orderedSame,
+               abs(msg.timestamp.timeIntervalSince(last.messages.last?.timestamp ?? last.timestamp)) <= 300 {
+                let updated = SpeakerTurnGroup(
+                    id: last.id,
+                    authorName: last.authorName,
+                    isFromUser: last.isFromUser,
+                    timestamp: last.timestamp,
+                    messages: last.messages + [msg]
+                )
+                groups[groups.count - 1] = updated
+            } else {
+                groups.append(SpeakerTurnGroup(
+                    id: msg.id,
+                    authorName: msg.authorName,
+                    isFromUser: msg.isFromUser,
+                    timestamp: msg.timestamp,
+                    messages: [msg]
+                ))
+            }
+        }
+        return groups
+    }
+
+    private var isMultiSpeakerChat: Bool {
+        if thread.summary.recipientType == "chat" || thread.summary.recipientType == "channel" {
+            return true
+        }
+        let others = Set(thread.messages.filter { !$0.isFromUser }.map { $0.authorName.lowercased() })
+        return others.count > 1
+    }
+
     private var teamsConversationContent: some View {
-        LazyVStack(alignment: .leading, spacing: 10) {
-            if thread.messages.isEmpty {
+        let turns = groupedTeamsTurns
+        let multiSpeaker = isMultiSpeakerChat
+        let radius = p.cardRadius
+
+        return LazyVStack(alignment: .leading, spacing: 10) {
+            if turns.isEmpty {
                 Text("No messages loaded yet.")
                     .font(DreamFont.sans(13))
                     .foregroundStyle(p.faint)
             } else {
-                ForEach(thread.messages) { msg in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            AvatarCircle(
-                                name: msg.isFromUser ? controller.currentUserDisplayName : msg.authorName,
-                                isUser: msg.isFromUser,
-                                size: 22
-                            )
-                            Text(msg.isFromUser ? "You" : msg.authorName)
-                                .font(DreamFont.sans(13, weight: .semibold))
-                                .foregroundStyle(p.text)
-                            Text(RelativeTimeFormatter.shortAge(from: msg.timestamp))
-                                .font(DreamFont.sans(11))
-                                .monospacedDigit()
-                                .foregroundStyle(p.faint)
-                            Spacer()
+                ForEach(turns) { turn in
+                    let tone: SubtleSpeakerTone? = (!turn.isFromUser && multiSpeaker)
+                        ? subtleSpeakerTone(for: turn.authorName)
+                        : nil
+
+                    HStack(spacing: 0) {
+                        if let tone {
+                            Rectangle()
+                                .fill(tone.stripe)
+                                .frame(width: 2.5)
                         }
-                        RichMessageBodyView(rawText: msg.body, fontSize: 13.5, lineSpacing: 4.8)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                AvatarCircle(
+                                    name: turn.isFromUser ? controller.currentUserDisplayName : turn.authorName,
+                                    isUser: turn.isFromUser,
+                                    size: 22,
+                                    tint: tone?.avatarTint
+                                )
+                                Text(turn.isFromUser ? "You" : turn.authorName)
+                                    .font(DreamFont.sans(13, weight: .semibold))
+                                    .foregroundStyle(tone?.name ?? p.text)
+                                Text(RelativeTimeFormatter.shortAge(from: turn.messages.last?.timestamp ?? turn.timestamp))
+                                    .font(DreamFont.sans(11))
+                                    .monospacedDigit()
+                                    .foregroundStyle(p.faint)
+                                Spacer()
+                            }
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(turn.messages) { msg in
+                                    RichMessageBodyView(rawText: msg.body, fontSize: 13.5, lineSpacing: 4.8)
+                                }
+                            }
                             .padding(.leading, 30)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(msg.isFromUser ? p.appSurface : Color.clear)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background {
+                        if turn.isFromUser {
+                            p.appSurface
+                        } else if let tone {
+                            p.appRaised.overlay(tone.wash)
+                        } else {
+                            p.appRaised
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(msg.isFromUser ? p.line : p.lineSubtle, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .strokeBorder(turn.isFromUser ? p.lineStrong.opacity(0.75) : p.lineSubtle, lineWidth: 1)
                     )
+                    .padding(.leading, turn.isFromUser ? 24 : 0)
+                    .padding(.trailing, turn.isFromUser ? 0 : (multiSpeaker ? 12 : 0))
                 }
             }
         }
@@ -781,8 +912,9 @@ struct ThreadDetailView: View {
                 }
 
                 if let issueLabel = thread.summary.linkedIssueLabel, !issueLabel.isEmpty {
+                    let issueURL = SafeURL.httpURL(from: thread.summary.linkedIssueUrl)
                     Button {
-                        if let urlStr = thread.summary.linkedIssueUrl, let url = URL(string: urlStr) {
+                        if let url = issueURL {
                             NSWorkspace.shared.open(url)
                         }
                     } label: {
@@ -800,7 +932,7 @@ struct ThreadDetailView: View {
                     }
                     .buttonStyle(DreamPressButtonStyle())
                     .fixedSize(horizontal: true, vertical: false)
-                    .disabled(thread.summary.linkedIssueUrl == nil)
+                    .disabled(issueURL == nil)
                 }
 
                 if let worktreeId = thread.summary.orcaWorkspaceId, !worktreeId.isEmpty {
@@ -1269,8 +1401,8 @@ struct ThreadDetailView: View {
         switch code {
         case "A", "?": p.success
         case "D": p.danger
-        case "R": Color(hex: 0x3B82F6)
-        default: p.accent
+        case "R": p.infoText
+        default: p.accentText
         }
     }
 
@@ -1317,8 +1449,9 @@ struct ThreadDetailView: View {
                     }
                 }
                 .font(DreamFont.sans(11.5))
-                .foregroundStyle(p.dim)
+                .foregroundStyle(thread.rawTerminalTail == nil ? p.faint : p.dim)
                 .buttonStyle(DreamPressButtonStyle())
+                .disabled(thread.rawTerminalTail == nil)
 
                 Button("Refresh") {
                     Task { await controller.loadTerminalOutputIfNeeded(for: thread) }

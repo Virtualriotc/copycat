@@ -298,7 +298,7 @@ struct AgentHandoffOverlay: View {
                         } else {
                             ScrollView {
                                 VStack(spacing: 3) {
-                                    ForEach(availableAgents.prefix(8)) { agent in
+                                    ForEach(availableAgents) { agent in
                                         let active = selectedAgentId == agent.id
                                         Button {
                                             selectedAgentId = agent.id
@@ -338,7 +338,7 @@ struct AgentHandoffOverlay: View {
                                     }
                                 }
                             }
-                            .frame(maxHeight: 144)
+                            .frame(maxHeight: 118)
                         }
                     }
 
@@ -355,7 +355,7 @@ struct AgentHandoffOverlay: View {
                             .scrollContentBackground(.hidden)
                             .focused($promptFocused)
                             .padding(8)
-                            .frame(height: 132)
+                            .frame(height: 108)
                             .background(p.appSurface)
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(
@@ -383,7 +383,7 @@ struct AgentHandoffOverlay: View {
                         let canSend: Bool = {
                             guard hasPrompt else { return false }
                             if targetMode == .newWorktree {
-                                return !selectedRepoId.isEmpty && !newWorktreeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                return !selectedRepoId.isEmpty && !OrcaBridge.sanitizeWorktreeSlug(newWorktreeName).isEmpty
                             }
                             return !selectedAgentId.isEmpty && !controller.isSending(threadId: selectedAgentId)
                         }()
@@ -439,15 +439,14 @@ struct AgentHandoffOverlay: View {
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(p.line, lineWidth: 0.75))
             .shadow(color: p.paletteShadow.opacity(0.6), radius: 26, x: 0, y: 14)
-            .padding(.top, 56)
+            .padding(.top, 36)
         }
         .onAppear {
-            let visibleCandidates = Array(availableAgents.prefix(8))
             if let linked = sourceThread.summary.linkedThreadId,
-               visibleCandidates.contains(where: { $0.id == linked }) {
+               availableAgents.contains(where: { $0.id == linked }) {
                 selectedAgentId = linked
             } else {
-                selectedAgentId = visibleCandidates.first?.id ?? ""
+                selectedAgentId = availableAgents.first?.id ?? ""
             }
             selectedRepoId = controller.orcaProjects.first?.id ?? ""
             let rawSlug = sourceThread.summary.title
@@ -506,9 +505,11 @@ struct QuickComposeOverlay: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Color.black.opacity(p.isDark ? 0.48 : 0.16)
-                .ignoresSafeArea()
-                .onTapGesture { controller.closeCompose() }
+            if controller.sendLaterTarget != .compose {
+                Color.black.opacity(p.isDark ? 0.48 : 0.16)
+                    .ignoresSafeArea()
+                    .onTapGesture { controller.closeCompose() }
+            }
 
             VStack(alignment: .leading, spacing: 0) {
                 // Header + segmented channel toggle
@@ -523,6 +524,9 @@ struct QuickComposeOverlay: View {
                                 let active = draft.channel == ch
                                 Button {
                                     controller.composeDraft.channel = ch
+                                    if ch == .teams && controller.composeDraft.teamsThreadId.isEmpty {
+                                        controller.composeDraft.teamsThreadId = teamsTargets.first?.id ?? ""
+                                    }
                                 } label: {
                                     HStack(spacing: 5) {
                                         SourceTile(source: ch == .outlook ? .outlook : .teams, size: 13)
@@ -753,12 +757,14 @@ struct QuickComposeOverlay: View {
 
                     HStack(spacing: 10) {
                         HStack(spacing: 5) {
-                            Image(systemName: "shield.checkered")
+                            Image(systemName: controller.m365Auth.signedIn ? "shield.checkered" : "exclamationmark.triangle")
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(p.faint)
-                            Text("5s Undo (Z) grace window before delivery")
+                                .foregroundStyle(controller.m365Auth.signedIn ? p.faint : p.accentText)
+                            Text(controller.m365Auth.signedIn
+                                 ? "5s Undo (Z) grace window before delivery"
+                                 : "Sign in to Microsoft 365 in Connections to send")
                                 .font(DreamFont.sans(11.5))
-                                .foregroundStyle(p.faint)
+                                .foregroundStyle(controller.m365Auth.signedIn ? p.faint : p.accentText)
                         }
                         Spacer()
 
@@ -980,7 +986,7 @@ struct NewOrcaAgentOverlay: View {
 
                         Spacer()
 
-                        let canLaunch = !selectedRepoId.isEmpty && !worktreeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        let canLaunch = !selectedRepoId.isEmpty && !OrcaBridge.sanitizeWorktreeSlug(worktreeName).isEmpty
                         Button {
                             let repoId = selectedRepoId
                             let slug = worktreeName
@@ -1040,7 +1046,7 @@ struct FluidUICustomizerOverlay: View {
     @FocusState private var promptFocused: Bool
 
     private var hasCopycatRepoInOrca: Bool {
-        controller.orcaProjects.contains {
+        controller.orcaRuntimeConnected && controller.orcaProjects.contains {
             let n = $0.name.lowercased()
             let path = $0.path.lowercased()
             return n.contains("copycat") || n.contains("single-workspace") || path.contains("copycat") || path.contains("single-workspace")
@@ -1261,7 +1267,7 @@ struct FluidUICustomizerOverlay: View {
                             HStack(spacing: 5) {
                                 Image(systemName: hasCopycatRepoInOrca ? "cpu" : "doc.on.doc")
                                     .font(.system(size: 10.5))
-                                Text(hasCopycatRepoInOrca ? "Ask Maintainer Agent ⌘↵" : "Copy Agent Prompt ⌘↵")
+                                Text(hasCopycatRepoInOrca ? "Ask Maintainer Agent" : "Copy Agent Prompt")
                                     .font(DreamFont.sans(12, weight: .medium))
                             }
                             .foregroundStyle(hasPrompt ? p.primaryButtonFg : p.faint)
@@ -1272,17 +1278,16 @@ struct FluidUICustomizerOverlay: View {
                         }
                         .buttonStyle(DreamPressButtonStyle())
                         .disabled(!hasPrompt)
-                        .keyboardShortcut(.return, modifiers: .command)
                     }
                 }
                 .padding(18)
             }
             .frame(width: 560)
             .background(p.appRaised)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(p.line, lineWidth: 0.75))
+            .clipShape(RoundedRectangle(cornerRadius: p.modalRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: p.modalRadius, style: .continuous).strokeBorder(p.line, lineWidth: 0.75))
             .shadow(color: p.paletteShadow.opacity(0.6), radius: 26, x: 0, y: 14)
-            .padding(.top, 52)
+            .padding(.top, 36)
         }
         .onAppear { promptFocused = true }
     }

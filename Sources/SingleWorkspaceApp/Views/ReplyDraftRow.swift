@@ -50,6 +50,7 @@ struct ReplyDraftRow: View {
             }
         }
         .onChange(of: thread.id) { _, _ in drafter.cancel() }
+        .onDisappear { drafter.cancel() }
     }
 
     private var reminder: String {

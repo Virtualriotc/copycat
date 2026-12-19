@@ -94,11 +94,6 @@ struct RootShellView: View {
                 CommandPaletteView(controller: controller)
             }
 
-            if controller.isOAuthModalVisible {
-                OAuthSignInOverlay(controller: controller)
-                    .transition(modalTransition)
-            }
-
             if let targetRow = controller.quickLabelTargetRow {
                 QuickLabelOverlay(controller: controller, targetRow: targetRow)
                     .transition(modalTransition)
@@ -141,6 +136,11 @@ struct RootShellView: View {
 
             if controller.showShortcutsOverlay {
                 ShortcutsHelpOverlay(controller: controller)
+                    .transition(modalTransition)
+            }
+
+            if controller.isOAuthModalVisible {
+                OAuthSignInOverlay(controller: controller)
                     .transition(modalTransition)
             }
 
@@ -230,19 +230,30 @@ struct RootShellView: View {
                 SidebarRailIcon(icon: "magnifyingglass", active: false, hasDot: false, help: "Search (⌘K)") {
                     controller.togglePalette()
                 }
-                SidebarRailIcon(icon: "tray", active: controller.destination == .inbox, hasDot: controller.needsYouCount > 0, help: "All Inbox (⌘1)") {
+                SidebarRailIcon(icon: "tray", active: !controller.showOnboarding && controller.destination == .inbox && !controller.starredOnlyFilter && controller.selectedFolderId == nil, hasDot: controller.needsYouCount > 0, help: "All Inbox (⌘1)") {
                     controller.selectInboxRoot()
                 }
-                SidebarRailIcon(icon: "bubble.left.and.text.bubble.right", active: controller.destination == .teams, hasDot: controller.teamsNeedsReplyCount > 0, help: "Teams (⌘2)") {
+                SidebarRailIcon(icon: "bubble.left.and.text.bubble.right", active: !controller.showOnboarding && controller.destination == .teams, hasDot: controller.teamsNeedsReplyCount > 0, help: "Teams (⌘2)") {
                     controller.selectTeamsView()
                 }
-                SidebarRailIcon(icon: "envelope", active: controller.destination == .outlook, hasDot: controller.outlookNeedsReplyCount > 0, help: "Outlook (⌘3)") {
+                SidebarRailIcon(icon: "envelope", active: !controller.showOnboarding && controller.destination == .outlook, hasDot: controller.outlookNeedsReplyCount > 0, help: "Outlook (⌘3)") {
                     controller.selectOutlookView()
                 }
-                SidebarRailIcon(icon: "cpu", active: controller.destination == .agents, hasDot: controller.activeOrcaAttentionCount > 0, help: "Agents (⌘4)") {
+                SidebarRailIcon(icon: "cpu", active: !controller.showOnboarding && controller.destination == .agents, hasDot: controller.activeOrcaAttentionCount > 0, help: "Agents (⌘4)") {
                     controller.selectAgentsView()
                 }
-                SidebarRailIcon(icon: "link", active: controller.destination == .connections, hasDot: !controller.m365Auth.signedIn, help: "Connections (⌘5)") {
+                if controller.starredCount > 0 {
+                    SidebarRailIcon(icon: "star", active: !controller.showOnboarding && controller.destination == .inbox && controller.starredOnlyFilter, hasDot: false, help: "Starred") {
+                        controller.selectStarred()
+                    }
+                }
+                if !controller.scheduledMessages.isEmpty {
+                    SidebarRailIcon(icon: "clock", active: controller.isScheduledListOpen, hasDot: true, help: "Scheduled (\(controller.scheduledMessages.count))") {
+                        controller.dismissAllOverlays()
+                        controller.isScheduledListOpen = true
+                    }
+                }
+                SidebarRailIcon(icon: "link", active: !controller.showOnboarding && controller.destination == .connections, hasDot: !controller.m365Auth.signedIn, help: "Connections (⌘5)") {
                     controller.selectConnectionsView()
                 }
 
@@ -251,11 +262,11 @@ struct RootShellView: View {
                 SidebarRailIcon(icon: "sidebar.left", active: false, hasDot: false, help: "Expand sidebar") {
                     withAnimation(DreamMotion.snappy) { controller.sidebarCollapsed = false }
                 }
-                SidebarRailIcon(icon: "slider.horizontal.3", active: controller.destination == .settings, hasDot: false, help: "Settings (⌘,)") {
+                SidebarRailIcon(icon: "slider.horizontal.3", active: !controller.showOnboarding && controller.destination == .settings, hasDot: false, help: "Settings (⌘,)") {
                     controller.selectSettingsView()
                 }
             }
-            .frame(width: 58)
+            .frame(width: 76)
             .padding(.bottom, 4)
         } else {
             VStack(alignment: .leading, spacing: 2) {
@@ -379,8 +390,10 @@ struct RootShellView: View {
                     .help("Settings (⌘,)")
 
                     SidebarIconMiniButton(icon: "keyboard", help: "Keyboard shortcuts (?)") {
+                        let opening = !controller.showShortcutsOverlay
+                        if opening { controller.dismissAllOverlays() }
                         withAnimation(DreamMotion.modalEnter) {
-                            controller.showShortcutsOverlay.toggle()
+                            controller.showShortcutsOverlay = opening
                         }
                     }
 
@@ -404,7 +417,7 @@ struct RootShellView: View {
                     .font(DreamFont.mono(10, weight: .medium))
                     .foregroundStyle(palette.dim)
                 Spacer()
-                if let joinStr = meeting.joinUrl, let url = URL(string: joinStr) {
+                if let url = SafeURL.httpURL(from: meeting.joinUrl) {
                     Button("Join ↗") {
                         NSWorkspace.shared.open(url)
                     }

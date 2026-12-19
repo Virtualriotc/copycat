@@ -93,18 +93,20 @@ struct SendLaterOverlay: View {
                         .labelsHidden()
                         .datePickerStyle(.stepperField)
                     Spacer()
+                    let canSchedule = customDate > Date()
                     Button {
                         Task { await controller.scheduleMessage(at: customDate) }
                     } label: {
                         Text("Schedule")
                             .font(DreamFont.sans(12, weight: .medium))
-                            .foregroundStyle(p.primaryButtonFg)
+                            .foregroundStyle(canSchedule ? p.primaryButtonFg : p.faint)
                             .padding(.horizontal, 11)
                             .frame(height: 28)
-                            .background(p.primaryButtonBg)
+                            .background(canSchedule ? p.primaryButtonBg : p.wash)
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(DreamPressButtonStyle())
+                    .disabled(!canSchedule)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)

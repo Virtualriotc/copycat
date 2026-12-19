@@ -384,6 +384,7 @@ public actor LocalDatabase {
                             }
                         } else if prev.whyBadge == "Snooze ended" {
                             s.bucket = prev.bucket
+                            s.replyState = prev.replyState
                             s.whyBadge = prev.whyBadge
                         } else if !wasAutoMutedNewsletter && (prev.bucket == .closed || prev.bucket == .hidden) {
                             s.bucket = prev.bucket
@@ -803,7 +804,13 @@ public actor LocalDatabase {
         }
     }
 
-    public func updateReplyState(threadId: String, replyState: ReplyState, bucket: InboxBucket, preview: String? = nil) throws {
+    public func updateReplyState(
+        threadId: String,
+        replyState: ReplyState,
+        bucket: InboxBucket,
+        preview: String? = nil,
+        updatedAt: Date = Date()
+    ) throws {
         guard let db else { return }
         let sql = preview != nil
             ? "UPDATE threads SET reply_state = ?, bucket = ?, preview = ?, snooze_until = NULL, is_unread = 0, updated_at = ? WHERE id = ?;"
@@ -815,7 +822,7 @@ public actor LocalDatabase {
         bindText(stmt, 2, bucket.rawValue)
         if let preview {
             bindText(stmt, 3, String(preview.prefix(160)))
-            sqlite3_bind_double(stmt, 4, Date().timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 4, updatedAt.timeIntervalSince1970)
             bindText(stmt, 5, threadId)
         } else {
             bindText(stmt, 3, threadId)

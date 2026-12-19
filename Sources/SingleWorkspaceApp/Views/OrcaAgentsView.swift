@@ -177,38 +177,47 @@ struct OrcaAgentsView: View {
 
     private var projectGroupedSplitView: some View {
         HStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    let groups = controller.groupedOrcaProjects
-                    if groups.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("No matching sessions")
-                                .font(DreamFont.sans(12.5, weight: .medium))
-                                .foregroundStyle(p.dim)
-                            if controller.orcaAgentFilter != .all && !controller.orcaSessions.isEmpty {
-                                let sessWord = controller.orcaSessions.count == 1 ? "session" : "sessions"
-                                Button("Show all \(controller.orcaSessions.count) \(sessWord)") {
-                                    controller.setOrcaFilter(.all)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        let groups = controller.groupedOrcaProjects
+                        if groups.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("No matching sessions")
+                                    .font(DreamFont.sans(12.5, weight: .medium))
+                                    .foregroundStyle(p.dim)
+                                if controller.orcaAgentFilter != .all && !controller.orcaSessions.isEmpty {
+                                    let sessWord = controller.orcaSessions.count == 1 ? "session" : "sessions"
+                                    Button("Show all \(controller.orcaSessions.count) \(sessWord)") {
+                                        controller.setOrcaFilter(.all)
+                                    }
+                                    .font(DreamFont.sans(12))
+                                    .foregroundStyle(p.accentText)
+                                    .buttonStyle(.plain)
                                 }
-                                .font(DreamFont.sans(12))
-                                .foregroundStyle(p.accentText)
-                                .buttonStyle(.plain)
                             }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.top, 18)
-                    } else {
-                        ForEach(groups) { group in
-                            projectSection(group)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 18)
+                        } else {
+                            ForEach(groups) { group in
+                                projectSection(group)
+                            }
                         }
 
                         if !controller.orcaAutomations.isEmpty {
                             automationsSection
                         }
                     }
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 8)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 8)
+                .onChange(of: controller.selectedOrcaSessionId) { _, nextId in
+                    if let nextId {
+                        withAnimation(DreamMotion.snappy) {
+                            proxy.scrollTo(nextId, anchor: .center)
+                        }
+                    }
+                }
             }
             .frame(width: 268)
             .background(p.appSurface.opacity(0.6))
@@ -302,7 +311,7 @@ struct OrcaAgentsView: View {
                                     if let st = OrcaWorkspaceStatus.from(raw: session.workspaceStatus), st == .inReview {
                                         Text("· In review")
                                             .font(DreamFont.sans(10.5, weight: .medium))
-                                            .foregroundStyle(Color(hex: 0x3B82F6))
+                                            .foregroundStyle(p.infoText)
                                     } else if let branch = session.branchName, branch != "main" {
                                         Text("· \(branch)")
                                             .font(DreamFont.sans(11))
@@ -320,12 +329,13 @@ struct OrcaAgentsView: View {
                         }
                         .padding(.leading, isSubagent ? 28 : 18)
                         .padding(.trailing, 8)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, p.fluid.density == .compact ? 4 : (p.fluid.density == .comfortable ? 9 : 6))
                         .background(selected ? p.sidebarActive : Color.clear)
                         .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(DreamPressButtonStyle(scale: 0.99))
+                    .id(session.id)
                 }
             }
         }
@@ -420,29 +430,39 @@ struct OrcaAgentsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.bottom, 90)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(controller.filteredOrcaSessions) { session in
-                            let targeted = session.id == selectedTargetSession?.id
-                            UnifiedAgentRow(
-                                session: session,
-                                isTargeted: targeted,
-                                onTarget: { controller.unifiedReplyTargetId = session.id },
-                                onOpenProjectView: {
-                                    controller.selectedOrcaSessionId = session.id
-                                    controller.orcaViewMode = .agentChats
-                                },
-                                onOpenInOrca: {
-                                    Task { await controller.openInOrca(terminalHandle: session.orcaTerminalId) }
-                                }
-                            )
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(controller.filteredOrcaSessions) { session in
+                                let targeted = session.id == selectedTargetSession?.id
+                                UnifiedAgentRow(
+                                    session: session,
+                                    isTargeted: targeted,
+                                    onTarget: { controller.unifiedReplyTargetId = session.id },
+                                    onOpenProjectView: {
+                                        controller.selectedOrcaSessionId = session.id
+                                        controller.orcaViewMode = .agentChats
+                                    },
+                                    onOpenInOrca: {
+                                        Task { await controller.openInOrca(terminalHandle: session.orcaTerminalId) }
+                                    }
+                                )
+                                .id(session.id)
+                            }
+                        }
+                        .frame(maxWidth: 740, alignment: .leading)
+                        .padding(.horizontal, 36)
+                        .padding(.top, 10)
+                        .padding(.bottom, 128)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .onChange(of: controller.effectiveUnifiedReplyTargetId) { _, nextId in
+                        if let nextId {
+                            withAnimation(DreamMotion.snappy) {
+                                proxy.scrollTo(nextId, anchor: .center)
+                            }
                         }
                     }
-                    .frame(maxWidth: 740, alignment: .leading)
-                    .padding(.horizontal, 36)
-                    .padding(.top, 10)
-                    .padding(.bottom, 128)
-                    .frame(maxWidth: .infinity)
                 }
             }
 

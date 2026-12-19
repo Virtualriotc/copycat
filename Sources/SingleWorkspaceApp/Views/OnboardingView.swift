@@ -77,6 +77,36 @@ struct OnboardingView: View {
                     subtitle: "Automatically finds your existing MCP server from Claude Code, Claude Desktop, Cursor, Codex, or Antigravity — or paste any URL."
                 ) {
                     VStack(alignment: .leading, spacing: 10) {
+                        if !controller.discoveredMCPServers.isEmpty {
+                            HStack(spacing: 6) {
+                                Text("Detected:")
+                                    .font(DreamFont.sans(11.5))
+                                    .foregroundStyle(p.faint)
+                                ForEach(controller.discoveredMCPServers.prefix(4)) { server in
+                                    let active = controller.mcpServerURLInput == server.url
+                                    Button {
+                                        Task { await controller.selectDiscoveredMCPServer(server) }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if active {
+                                                Circle().fill(p.accent).frame(width: 5, height: 5)
+                                            }
+                                            Text(server.name)
+                                                .font(DreamFont.mono(11, weight: active ? .medium : .regular))
+                                                .foregroundStyle(active ? p.text : p.dim)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .frame(height: 22)
+                                        .background(active ? p.washStrong : p.wash)
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("\(server.url) (\(server.detectedFrom))")
+                                }
+                                Spacer()
+                            }
+                        }
+
                         HStack(spacing: 8) {
                             TextField("https://your-mcp-server.example.com/mcp", text: $controller.mcpServerURLInput)
                                 .textFieldStyle(.plain)

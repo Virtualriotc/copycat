@@ -62,11 +62,11 @@ extension WorkspaceController {
     /// Takes the text out of the composer and keeps it until `date`.
     func scheduleMessage(at date: Date) async {
         guard let target = sendLaterTarget else { return }
-        closeSendLater()
         guard date > Date() else {
             showToast(ToastPayload(message: "Pick a time in the future", isError: true))
             return
         }
+        closeSendLater()
 
         let content: UnsentDrafts.InFlight.Content
         let recipient: String
@@ -111,22 +111,49 @@ extension WorkspaceController {
         guard !sendingScheduledIds.contains(id),
               let index = scheduledMessages.firstIndex(where: { $0.id == id }) else { return }
         let message = scheduledMessages.remove(at: index)
-        returnToDrafts(message.content)
-        await saveDraftsNow()
         isScheduledListOpen = false
+        switch message.content {
+        case .reply(let threadId, let text, let replyAll):
+            returnReplyText(text, threadId: threadId, replyAll: replyAll)
+            await saveDraftsNow()
+            if openThreadId != threadId {
+                jumpToThread(id: threadId)
+                await openThread(id: threadId)
+            }
+            focusReplyComposer()
+        case .compose(let draft):
+            promoteToComposeDraft(draft)
+            await saveDraftsNow()
+            openCompose()
+        case .newTeamsDM(let email, _, let text):
+            var draft = ComposeDraft()
+            draft.channel = .teams
+            draft.teamsMode = .newDM
+            draft.teamsDMRecipient = email
+            draft.body = text
+            promoteToComposeDraft(draft)
+            await saveDraftsNow()
+            openCompose()
+        case .forward(let threadId, let to, let comment):
+            var draft = ComposeDraft()
+            draft.channel = .outlook
+            draft.to = to.joined(separator: ", ")
+            draft.body = comment
+            draft.forwardSourceThreadId = threadId
+            if let row = allWorkRows.first(where: { $0.id == threadId }) {
+                draft.forwardMessageId = row.externalId
+                draft.subject = row.title.lowercased().hasPrefix("fwd:") ? row.title : "Fwd: \(row.title)"
+            }
+            promoteToComposeDraft(draft)
+            await saveDraftsNow()
+            openCompose()
+        case .outlookMutation:
+            await saveDraftsNow()
+        }
         if scheduledMessages.isEmpty {
             stopScheduledMessageTimers()
         } else {
             startSendingScheduledMessages()
-        }
-        switch message.content {
-        case .reply(let threadId, _, _):
-            if openThreadId != threadId { jumpToThread(id: threadId) }
-            focusReplyComposer()
-        case .compose, .newTeamsDM, .forward:
-            openCompose()
-        case .outlookMutation:
-            break
         }
     }
 

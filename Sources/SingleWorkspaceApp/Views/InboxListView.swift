@@ -562,8 +562,10 @@ struct InboxListView: View {
             row: row,
             folderTag: isViewingCustomCollection ? nil : controller.folder(for: row.folderId),
             folders: controller.folders,
+            outlookMailFolders: controller.outlookMailFolders,
             isSelected: controller.selectedThreadId == row.id,
             showHiddenReason: !isViewingCustomCollection && controller.activeBucket == .hidden,
+            showFollowUpReminders: controller.followUpRemindersEnabled,
             rowHeight: controller.fluidUI.density.inboxRowHeight,
             onOpen: {
                 controller.selectedThreadId = row.id
@@ -599,6 +601,13 @@ struct InboxListView: View {
             },
             onArchiveOutlook: {
                 Task { await controller.archiveOutlookEmail(threadId: row.id) }
+            },
+            onForwardOutlook: {
+                controller.selectedThreadId = row.id
+                controller.openForwardCompose()
+            },
+            onMoveOutlookFolder: { folder in
+                Task { await controller.moveOutlookEmail(threadId: row.id, destinationId: folder.id, destinationLabel: folder.displayName) }
             },
             onDeleteOutlook: {
                 Task { await controller.deleteOutlookEmail(threadId: row.id) }
@@ -749,8 +758,10 @@ private struct InboxRowView: View {
     let row: InboxRowSummary
     let folderTag: InboxFolder?
     let folders: [InboxFolder]
+    let outlookMailFolders: [OutlookMailFolder]
     let isSelected: Bool
     let showHiddenReason: Bool
+    let showFollowUpReminders: Bool
     let rowHeight: CGFloat
     let onOpen: () -> Void
     let onPromote: () -> Void
@@ -762,6 +773,8 @@ private struct InboxRowView: View {
     let onStartNewFolder: () -> Void
     let onMarkDone: () -> Void
     let onArchiveOutlook: () -> Void
+    let onForwardOutlook: () -> Void
+    let onMoveOutlookFolder: (OutlookMailFolder) -> Void
     let onDeleteOutlook: () -> Void
     let onMute: () -> Void
 
@@ -940,7 +953,7 @@ private struct InboxRowView: View {
                         Text("Working")
                             .font(DreamFont.sans(11))
                             .foregroundStyle(p.accentText)
-                    } else if let followUp = FollowUp.label(for: row) {
+                    } else if showFollowUpReminders, let followUp = FollowUp.label(for: row) {
                         Text(followUp)
                             .font(DreamFont.sans(11, weight: .medium))
                             .foregroundStyle(p.accentText)
@@ -986,6 +999,10 @@ private struct InboxRowView: View {
             hovered = isHovering
         }
         .contextMenu {
+            if showHiddenReason {
+                Button("Move to Needs reply", action: onPromote)
+                Divider()
+            }
             Button("Quick label… (F)", action: onQuickLabel)
             Button("Snooze until… (H)", action: onSnooze)
             Button(row.isUnread ? "Mark as read (U)" : "Mark as unread (U)", action: onToggleUnread)
@@ -1012,7 +1029,16 @@ private struct InboxRowView: View {
             Divider()
             Button("Mark done (E)", action: onMarkDone)
             if row.source == .outlook {
+                Button("Forward email… (⌘⇧F)", action: onForwardOutlook)
                 Button("Archive in Outlook (⇧E)", action: onArchiveOutlook)
+                let moveFolders = outlookMailFolders.filter { $0.displayName.caseInsensitiveCompare("Archive") != .orderedSame }
+                if !moveFolders.isEmpty {
+                    Menu("Move to Outlook folder") {
+                        ForEach(moveFolders) { folder in
+                            Button(folder.displayName) { onMoveOutlookFolder(folder) }
+                        }
+                    }
+                }
                 Button("Delete in Outlook (⌘⌫)", role: .destructive, action: onDeleteOutlook)
             }
             Button("Mute (L)", action: onMute)
@@ -1029,7 +1055,7 @@ private struct InboxRowView: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(active ? (activeColor ?? p.accent) : p.dim)
+                .foregroundStyle(active ? (activeColor ?? p.accent) : (activeColor ?? p.dim))
                 .frame(width: 24, height: 24)
                 .background(p.appRaised.opacity(0.9))
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))

@@ -119,10 +119,12 @@ struct ChannelSplitView: View {
                         .focused($railFilterFocused)
                         .onChange(of: controller.inlineFilterQuery) { _, _ in
                             controller.applyLocalFilter()
+                            controller.ensureSplitSelection()
                         }
                     Button {
                         controller.unreadOnlyFilter.toggle()
                         controller.applyLocalFilter()
+                        controller.ensureSplitSelection()
                     } label: {
                         Text("Unread")
                             .font(DreamFont.sans(10.5, weight: controller.unreadOnlyFilter ? .medium : .regular))
@@ -289,7 +291,9 @@ struct ChannelSplitView: View {
             isSelected: controller.openThreadId == row.id || (controller.openThreadId == nil && controller.selectedThreadId == row.id),
             folderTag: controller.folder(for: row.folderId),
             folders: controller.folders,
+            outlookMailFolders: controller.outlookMailFolders,
             showHiddenReason: controller.activeBucket == .hidden,
+            showFollowUpReminders: controller.followUpRemindersEnabled,
             onSelect: {
                 controller.selectedThreadId = row.id
                 Task { await controller.openThread(id: row.id) }
@@ -317,6 +321,13 @@ struct ChannelSplitView: View {
             },
             onArchiveOutlook: {
                 Task { await controller.archiveOutlookEmail(threadId: row.id) }
+            },
+            onForwardOutlook: {
+                controller.selectedThreadId = row.id
+                controller.openForwardCompose()
+            },
+            onMoveOutlookFolder: { folder in
+                Task { await controller.moveOutlookEmail(threadId: row.id, destinationId: folder.id, destinationLabel: folder.displayName) }
             },
             onDeleteOutlook: {
                 Task { await controller.deleteOutlookEmail(threadId: row.id) }
@@ -503,7 +514,9 @@ private struct ChannelSplitCard: View {
     let isSelected: Bool
     let folderTag: InboxFolder?
     let folders: [InboxFolder]
+    let outlookMailFolders: [OutlookMailFolder]
     let showHiddenReason: Bool
+    let showFollowUpReminders: Bool
     let onSelect: () -> Void
     let onQuickLabel: () -> Void
     let onSnooze: () -> Void
@@ -513,6 +526,8 @@ private struct ChannelSplitCard: View {
     let onStartNewFolder: () -> Void
     let onMarkDone: () -> Void
     let onArchiveOutlook: () -> Void
+    let onForwardOutlook: () -> Void
+    let onMoveOutlookFolder: (OutlookMailFolder) -> Void
     let onDeleteOutlook: () -> Void
     let onMute: () -> Void
     let onPromote: () -> Void
@@ -629,69 +644,71 @@ private struct ChannelSplitCard: View {
                     }
 
                     let hasSnooze = (row.snoozeUntil.map { $0 > Date() } ?? false)
-                    let followUp = FollowUp.label(for: row)
+                    let followUp = showFollowUpReminders ? FollowUp.label(for: row) : nil
                     if row.whyBadge == "Mentioned" || followUp != nil || folderTag != nil || hasSnooze || row.linkedThreadId != nil || (showHiddenReason && row.hiddenReason != nil) {
-                        HStack(spacing: 5) {
-                            if let followUp {
-                                Text(followUp)
-                                    .font(DreamFont.sans(10, weight: .medium))
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 5) {
+                                if let followUp {
+                                    Text(followUp)
+                                        .font(DreamFont.sans(10, weight: .medium))
+                                        .foregroundStyle(p.accentText)
+                                        .padding(.horizontal, 6)
+                                        .frame(height: 17)
+                                        .background(p.accentSoft)
+                                        .clipShape(Capsule())
+                                }
+                                if row.whyBadge == "Mentioned" {
+                                    Text("Mentioned")
+                                        .font(DreamFont.sans(10, weight: .medium))
+                                        .foregroundStyle(p.accentText)
+                                        .padding(.horizontal, 6)
+                                        .frame(height: 17)
+                                        .background(p.accentSoft)
+                                        .clipShape(Capsule())
+                                }
+                                if let snooze = row.snoozeUntil, snooze > Date() {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "clock").font(.system(size: 8.5))
+                                        Text(SnoozePreset.shortWakeLabel(for: snooze)).font(DreamFont.sans(10, weight: .medium))
+                                    }
                                     .foregroundStyle(p.accentText)
                                     .padding(.horizontal, 6)
                                     .frame(height: 17)
                                     .background(p.accentSoft)
                                     .clipShape(Capsule())
-                            }
-                            if row.whyBadge == "Mentioned" {
-                                Text("Mentioned")
-                                    .font(DreamFont.sans(10, weight: .medium))
+                                }
+                                if row.linkedThreadId != nil {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "arrow.triangle.branch").font(.system(size: 8.5))
+                                        Text("Agent").font(DreamFont.sans(10, weight: .medium))
+                                    }
                                     .foregroundStyle(p.accentText)
                                     .padding(.horizontal, 6)
                                     .frame(height: 17)
                                     .background(p.accentSoft)
                                     .clipShape(Capsule())
-                            }
-                            if let snooze = row.snoozeUntil, snooze > Date() {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "clock").font(.system(size: 8.5))
-                                    Text(SnoozePreset.shortWakeLabel(for: snooze)).font(DreamFont.sans(10, weight: .medium))
                                 }
-                                .foregroundStyle(p.accentText)
-                                .padding(.horizontal, 6)
-                                .frame(height: 17)
-                                .background(p.accentSoft)
-                                .clipShape(Capsule())
-                            }
-                            if row.linkedThreadId != nil {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "arrow.triangle.branch").font(.system(size: 8.5))
-                                    Text("Agent").font(DreamFont.sans(10, weight: .medium))
-                                }
-                                .foregroundStyle(p.accentText)
-                                .padding(.horizontal, 6)
-                                .frame(height: 17)
-                                .background(p.accentSoft)
-                                .clipShape(Capsule())
-                            }
-                            if let folderTag {
-                                HStack(spacing: 4) {
-                                    Circle().fill(folderTag.swatchColor(in: p)).frame(width: 5, height: 5)
-                                    Text(folderTag.name)
-                                        .font(DreamFont.sans(10))
-                                        .foregroundStyle(p.dim)
-                                }
-                                .padding(.horizontal, 6)
-                                .frame(height: 17)
-                                .background(p.wash)
-                                .clipShape(Capsule())
-                            }
-                            if showHiddenReason, let reason = row.hiddenReason {
-                                Text(reason)
-                                    .font(DreamFont.sans(10))
-                                    .foregroundStyle(p.faint)
+                                if let folderTag {
+                                    HStack(spacing: 4) {
+                                        Circle().fill(folderTag.swatchColor(in: p)).frame(width: 5, height: 5)
+                                        Text(folderTag.name)
+                                            .font(DreamFont.sans(10))
+                                            .foregroundStyle(p.dim)
+                                    }
                                     .padding(.horizontal, 6)
                                     .frame(height: 17)
                                     .background(p.wash)
                                     .clipShape(Capsule())
+                                }
+                                if showHiddenReason, let reason = row.hiddenReason {
+                                    Text(reason)
+                                        .font(DreamFont.sans(10))
+                                        .foregroundStyle(p.faint)
+                                        .padding(.horizontal, 6)
+                                        .frame(height: 17)
+                                        .background(p.wash)
+                                        .clipShape(Capsule())
+                                }
                             }
                         }
                         .padding(.top, 2)
@@ -700,13 +717,13 @@ private struct ChannelSplitCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 9)
+            .padding(.vertical, p.fluid.density == .compact ? 6 : (p.fluid.density == .comfortable ? 12 : 9))
             .background(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                RoundedRectangle(cornerRadius: p.cardRadius, style: .continuous)
                     .fill(isSelected ? p.appRaised : (hovered ? p.rowHover : Color.clear))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                RoundedRectangle(cornerRadius: p.cardRadius, style: .continuous)
                     .strokeBorder(isSelected ? p.lineStrong : Color.clear, lineWidth: 1)
             )
             .contentShape(Rectangle())
@@ -744,7 +761,16 @@ private struct ChannelSplitCard: View {
             Divider()
             Button("Mark done (E)", action: onMarkDone)
             if !isTeams {
+                Button("Forward email… (⌘⇧F)", action: onForwardOutlook)
                 Button("Archive in Outlook (⇧E)", action: onArchiveOutlook)
+                let moveFolders = outlookMailFolders.filter { $0.displayName.caseInsensitiveCompare("Archive") != .orderedSame }
+                if !moveFolders.isEmpty {
+                    Menu("Move to Outlook folder") {
+                        ForEach(moveFolders) { folder in
+                            Button(folder.displayName) { onMoveOutlookFolder(folder) }
+                        }
+                    }
+                }
                 Button("Delete in Outlook (⌘⌫)", role: .destructive, action: onDeleteOutlook)
             }
             Button("Mute (L)", action: onMute)
@@ -755,7 +781,7 @@ private struct ChannelSplitCard: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(active ? (color ?? p.accent) : p.dim)
+                .foregroundStyle(active ? (color ?? p.accent) : (color ?? p.dim))
                 .frame(width: 20, height: 20)
                 .background(p.appRaised)
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))

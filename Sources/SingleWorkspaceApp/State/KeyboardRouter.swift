@@ -37,6 +37,9 @@ final class KeyboardRouter {
         if let textField = responder as? NSTextField {
             return textField.isEditable
         }
+        if responder is NSDatePicker {
+            return true
+        }
         return false
     }
 
@@ -102,14 +105,15 @@ final class KeyboardRouter {
                 controller.completeOnboarding()
                 return true
             }
+            if controller.inlineFilterActive {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+                controller.toggleInlineFilter()
+                return true
+            }
             if isEditingText() || controller.composerExpanded {
                 controller.composerExpanded = false
                 controller.escapeInlineEditToken &+= 1
                 NSApp.keyWindow?.makeFirstResponder(nil)
-                return true
-            }
-            if controller.inlineFilterActive {
-                controller.toggleInlineFilter()
                 return true
             }
             if controller.destination == .inbox && controller.openThreadId != nil {
@@ -128,6 +132,26 @@ final class KeyboardRouter {
             return false
         }
 
+        // 2b. While Send Later picker is open, isolate it completely (presets 1-3 + date editing + Esc only)
+        if controller.sendLaterTarget != nil {
+            let isEditingDate = NSApp.keyWindow?.firstResponder is NSDatePicker
+            let presets = SendLaterPreset.offered()
+            if flags.isEmpty, !isEditingDate, let digit = Int(chars), presets.indices.contains(digit - 1) {
+                Task { await controller.scheduleMessage(at: presets[digit - 1].date()) }
+                return true
+            }
+            if isEditingDate {
+                if flags.contains(.command) && !["c", "v", "x", "a", "q"].contains(chars) {
+                    return true
+                }
+                return false
+            }
+            if flags.contains(.command) && ["c", "v", "x", "a", "q"].contains(chars) {
+                return false
+            }
+            return true
+        }
+
         // 3. Global Command shortcuts
         if flags == .command && chars == "k" {
             controller.togglePalette()
@@ -137,7 +161,7 @@ final class KeyboardRouter {
             controller.openCompose()
             return true
         }
-        if flags == .command && chars == "z" && !isEditingText() {
+        if flags == .command && chars == "z" && !isEditingText() && !controller.hasAnyModalOpen {
             Task { await controller.undoLastAction() }
             return true
         }
@@ -150,7 +174,7 @@ final class KeyboardRouter {
             controller.toggleTheme()
             return true
         }
-        if flags == [.command, .shift] && chars == "a" {
+        if flags == [.command, .shift] && chars == "a" && !controller.hasAnyModalOpen {
             let visibleHumanThread = (controller.destination == .inbox || controller.isSplitChannelDestination)
                 && controller.activeThread != nil
                 && controller.activeThread?.summary.source != .orca
@@ -167,10 +191,9 @@ final class KeyboardRouter {
             controller.openFluidUICustomizer()
             return true
         }
-        if flags == [.command, .shift] && chars == "f" {
-            if (controller.destination == .inbox || controller.isSplitChannelDestination),
-               let thread = controller.activeThread, thread.summary.source == .outlook {
-                controller.openForwardCompose(for: thread)
+        if flags == [.command, .shift] && chars == "f" && !controller.hasAnyModalOpen {
+            if controller.destination == .inbox || controller.isSplitChannelDestination {
+                controller.openForwardCompose()
                 return true
             }
         }
@@ -184,17 +207,6 @@ final class KeyboardRouter {
         if flags == [.command, .shift] && event.keyCode == 36 {
             controller.openSendLater()
             return true
-        }
-        if controller.sendLaterTarget != nil {
-            // The date field needs its own digits. Nothing else may reach the message behind the picker.
-            let isEditingDate = NSApp.keyWindow?.firstResponder is NSDatePicker
-            let presets = SendLaterPreset.offered()
-            if flags.isEmpty, !isEditingDate, let digit = Int(chars), presets.indices.contains(digit - 1) {
-                Task { await controller.scheduleMessage(at: presets[digit - 1].date()) }
-                return true
-            }
-            if isEditingDate { return false }
-            return flags == .command && event.keyCode == 36 ? true : !flags.contains(.command)
         }
 
         // 4. Strictly surface-scoped `⌘↵` Send (NEVER falls through to a hidden thread or filtered-out agent!)

@@ -958,4 +958,20 @@ struct CoreTests {
         #expect(folders.map(\.displayName) == ["Archive", "Receipts"])
         #expect(folders[0].totalItemCount == 420)
     }
+
+    @Test("SafeURL strictly rejects file/smb/ssh/javascript schemes while allowing http(s) and mailto prose links")
+    func safeURLValidation() {
+        #expect(SafeURL.httpURL(from: "https://teams.microsoft.com/l/meetup-join/abc") != nil)
+        #expect(SafeURL.httpURL(from: "http://localhost:8080/health") != nil)
+        #expect(SafeURL.httpURL(from: "file:///etc/passwd") == nil)
+        #expect(SafeURL.httpURL(from: "smb://attacker.example/share") == nil)
+        #expect(SafeURL.httpURL(from: "ssh://host.example") == nil)
+        #expect(SafeURL.httpURL(from: "javascript:alert(1)") == nil)
+        #expect(SafeURL.httpURL(from: "mailto:alex@example.com") == nil)
+
+        #expect(SafeURL.isAllowedProseLink(URL(string: "https://github.com/Virtualriotc/copycat")!))
+        #expect(SafeURL.isAllowedProseLink(URL(string: "mailto:alex@example.com")!))
+        #expect(!SafeURL.isAllowedProseLink(URL(string: "file:///System/Applications/Calculator.app")!))
+        #expect(!SafeURL.isAllowedProseLink(URL(string: "smb://10.0.0.1/leak")!))
+    }
 }

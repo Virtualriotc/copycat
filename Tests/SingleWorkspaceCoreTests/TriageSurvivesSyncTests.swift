@@ -115,4 +115,32 @@ struct TriageSurvivesSyncTests {
         #expect(after?.summary.bucket == .needsYou)
         #expect(after?.summary.isUnread == true)
     }
+
+    @Test("Woken snoozed idle Orca session keeps needsYourReply across subsequent unchanged sync")
+    func wokenOrcaSessionSurvivesSync() async throws {
+        let db = try LocalDatabase(path: ":memory:")
+        let idleOrca = ThreadDetail(
+            summary: InboxRowSummary(
+                id: "orca-wt-idle", source: .orca, scope: .work,
+                bucket: .closed, replyState: .none,
+                priority: .low, isUnread: false, senderName: "Claude", title: "Done branch",
+                preview: "Completed",
+                agentHarness: .claude, agentState: .done,
+                updatedAt: Date().addingTimeInterval(-600)
+            ),
+            whereLabel: "Orca",
+            messages: []
+        )
+        try await db.upsertThreads([idleOrca])
+        try await db.snoozeThread(threadId: idleOrca.id, until: Date().addingTimeInterval(-5))
+        let woken = try await db.wakeDueSnoozedThreads()
+        #expect(woken == [idleOrca.id])
+
+        // Next 12s unchanged Orca sync must preserve both bucket=.needsYou and replyState=.needsYourReply
+        try await db.upsertThreads([idleOrca], preserveUserBucket: true, pruneSource: .orca)
+        let after = try await db.fetchThreadDetail(id: idleOrca.id)
+        #expect(after?.summary.bucket == .needsYou)
+        #expect(after?.summary.replyState == .needsYourReply)
+        #expect(after?.summary.whyBadge == "Snooze ended")
+    }
 }

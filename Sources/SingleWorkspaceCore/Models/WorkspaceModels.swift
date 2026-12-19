@@ -1,5 +1,31 @@
 import Foundation
 
+/// Strict URL validator preventing untrusted emails, chats, or invites from launching local schemes (`file://`, `smb://`, `ssh://`, etc.).
+public enum SafeURL {
+    public static func httpURL(from raw: String?) -> URL? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
+    public static func isAllowedProseLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "http" || scheme == "https" {
+            return !(url.host ?? "").isEmpty
+        }
+        if scheme == "mailto" {
+            return !url.absoluteString.dropFirst("mailto:".count).isEmpty
+        }
+        return false
+    }
+}
+
 public enum ConnectorScope: String, Codable, CaseIterable, Sendable {
     case work
     case personal

@@ -15,10 +15,29 @@ struct CommandPaletteView: View {
     @FocusState private var queryFocused: Bool
 
     private var commands: [PaletteCommand] {
-        let all: [PaletteCommand] = [
+        let onThreadSurface = controller.destination == .inbox || controller.isSplitChannelDestination
+        let targetId = controller.resolveTargetThreadId(explicit: nil)
+        let targetRow = targetId.flatMap { id in controller.allWorkRows.first(where: { $0.id == id }) }
+        let isOutlookTarget = (controller.activeThread?.summary.source == .outlook) || (targetRow?.source == .outlook)
+        let hasActiveHumanThread = onThreadSurface && controller.activeThread != nil && controller.activeThread?.summary.source != .orca
+        let canSendLaterNow: Bool = {
+            guard hasActiveHumanThread, let thread = controller.activeThread,
+                  (controller.m365Auth.signedIn || controller.inMemoryMode),
+                  !controller.isSending(threadId: thread.id),
+                  !controller.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            return true
+        }()
+
+        var all: [PaletteCommand] = [
             PaletteCommand(id: "cmd-compose", label: "New message (Email or Teams)…", hotkey: "C") {
                 controller.closePalette()
                 controller.openCompose()
+            },
+            PaletteCommand(id: "cmd-new-teams-dm", label: "New Teams DM…", hotkey: "") {
+                controller.closePalette()
+                controller.openCompose()
+                controller.composeDraft.channel = .teams
+                controller.composeDraft.teamsMode = .newDM
             },
             PaletteCommand(id: "cmd-fluid-ui", label: "Customize Fluid UI / Ask Maintainer Agent…", hotkey: "⌘⇧U") {
                 controller.closePalette()
@@ -28,38 +47,59 @@ struct CommandPaletteView: View {
                 controller.closePalette()
                 controller.openNewAgentModal()
             },
-            PaletteCommand(id: "cmd-agent-diff", label: "Review agent Git Diff", hotkey: "D") {
+        ]
+
+        if !controller.scheduledMessages.isEmpty {
+            all.append(PaletteCommand(id: "cmd-scheduled", label: "Scheduled messages (\(controller.scheduledMessages.count))…", hotkey: "") {
                 controller.closePalette()
-                let targetId = (controller.activeThread?.summary.source == .orca ? controller.activeThread?.id : nil)
-                    ?? controller.selectedOrcaSessionId
-                    ?? controller.filteredOrcaSessions.first?.id
-                    ?? controller.orcaSessions.first?.id
-                controller.selectAgentsView()
-                controller.orcaViewMode = .agentChats
-                if let targetId {
-                    controller.selectedOrcaSessionId = targetId
-                    Task {
-                        await controller.openThread(id: targetId, forceLoad: true)
-                        controller.selectAgentTab(.diff)
+                controller.isScheduledListOpen = true
+            })
+        }
+        if canSendLaterNow {
+            all.append(PaletteCommand(id: "cmd-send-later", label: "Send later…", hotkey: "⌘⇧↵") {
+                controller.closePalette()
+                controller.openSendLater()
+            })
+        }
+
+        if !controller.orcaSessions.isEmpty {
+            all.append(contentsOf: [
+                PaletteCommand(id: "cmd-agent-diff", label: "Review agent Git Diff", hotkey: "D") {
+                    controller.closePalette()
+                    let targetId = (controller.activeThread?.summary.source == .orca ? controller.activeThread?.id : nil)
+                        ?? controller.selectedOrcaSessionId
+                        ?? controller.filteredOrcaSessions.first?.id
+                        ?? controller.orcaSessions.first?.id
+                    controller.selectAgentsView()
+                    controller.orcaViewMode = .agentChats
+                    if let targetId {
+                        controller.selectedOrcaSessionId = targetId
+                        Task {
+                            await controller.openThread(id: targetId, forceLoad: true)
+                            controller.selectAgentTab(.diff)
+                        }
+                    }
+                },
+                PaletteCommand(id: "cmd-agent-terminal", label: "Open agent Terminal", hotkey: "T") {
+                    controller.closePalette()
+                    let targetId = (controller.activeThread?.summary.source == .orca ? controller.activeThread?.id : nil)
+                        ?? controller.selectedOrcaSessionId
+                        ?? controller.filteredOrcaSessions.first?.id
+                        ?? controller.orcaSessions.first?.id
+                    controller.selectAgentsView()
+                    controller.orcaViewMode = .agentChats
+                    if let targetId {
+                        controller.selectedOrcaSessionId = targetId
+                        Task {
+                            await controller.openThread(id: targetId, forceLoad: true)
+                            controller.selectAgentTab(.terminal)
+                        }
                     }
                 }
-            },
-            PaletteCommand(id: "cmd-agent-terminal", label: "Open agent Terminal", hotkey: "T") {
-                controller.closePalette()
-                let targetId = (controller.activeThread?.summary.source == .orca ? controller.activeThread?.id : nil)
-                    ?? controller.selectedOrcaSessionId
-                    ?? controller.filteredOrcaSessions.first?.id
-                    ?? controller.orcaSessions.first?.id
-                controller.selectAgentsView()
-                controller.orcaViewMode = .agentChats
-                if let targetId {
-                    controller.selectedOrcaSessionId = targetId
-                    Task {
-                        await controller.openThread(id: targetId, forceLoad: true)
-                        controller.selectAgentTab(.terminal)
-                    }
-                }
-            },
+            ])
+        }
+
+        all.append(contentsOf: [
             PaletteCommand(id: "cmd-inbox", label: "Go to All Inbox", hotkey: "⌘1") {
                 controller.closePalette()
                 controller.selectInboxRoot()
@@ -80,28 +120,69 @@ struct CommandPaletteView: View {
                 controller.closePalette()
                 controller.selectConnectionsView()
             },
-            PaletteCommand(id: "cmd-handoff", label: "Hand off thread to Orca agent…", hotkey: "A") {
+        ])
+
+        if hasActiveHumanThread {
+            all.append(PaletteCommand(id: "cmd-handoff", label: "Hand off thread to Orca agent…", hotkey: "A") {
                 controller.closePalette()
-                if controller.destination == .inbox || controller.isSplitChannelDestination {
-                    controller.openAgentHandoff()
-                }
-            },
-            PaletteCommand(id: "cmd-snooze", label: "Snooze selected conversation…", hotkey: "H") {
-                controller.closePalette()
-                controller.openSnoozePicker()
-            },
-            PaletteCommand(id: "cmd-quick-label", label: "Quick label selected conversation…", hotkey: "F") {
-                controller.closePalette()
-                controller.openQuickLabelPicker()
-            },
-            PaletteCommand(id: "cmd-unread", label: "Toggle read / unread", hotkey: "U") {
-                controller.closePalette()
-                Task { await controller.toggleUnread() }
-            },
-            PaletteCommand(id: "cmd-filter", label: "Filter current view", hotkey: "/") {
+                controller.openAgentHandoff()
+            })
+        }
+
+        if targetRow != nil {
+            all.append(contentsOf: [
+                PaletteCommand(id: "cmd-snooze", label: "Snooze selected conversation…", hotkey: "H") {
+                    controller.closePalette()
+                    controller.openSnoozePicker()
+                },
+                PaletteCommand(id: "cmd-quick-label", label: "Quick label selected conversation…", hotkey: "F") {
+                    controller.closePalette()
+                    controller.openQuickLabelPicker()
+                },
+                PaletteCommand(id: "cmd-unread", label: "Toggle read / unread", hotkey: "U") {
+                    controller.closePalette()
+                    Task { await controller.toggleUnread() }
+                },
+                PaletteCommand(id: "cmd-star", label: "Star / unstar selected", hotkey: "S") {
+                    controller.closePalette()
+                    Task { await controller.toggleStar() }
+                },
+                PaletteCommand(id: "cmd-done", label: "Mark done", hotkey: "E") {
+                    controller.closePalette()
+                    Task { await controller.markDone() }
+                },
+                PaletteCommand(id: "cmd-mute", label: "Mute selected conversation", hotkey: "L") {
+                    controller.closePalette()
+                    Task { await controller.snoozeLater() }
+                },
+            ])
+        }
+
+        if isOutlookTarget {
+            all.append(contentsOf: [
+                PaletteCommand(id: "cmd-outlook-forward", label: "Forward Outlook email…", hotkey: "⌘⇧F") {
+                    controller.closePalette()
+                    controller.openForwardCompose()
+                },
+                PaletteCommand(id: "cmd-outlook-archive", label: "Archive email in Outlook", hotkey: "⇧E") {
+                    controller.closePalette()
+                    Task { await controller.archiveOutlookEmail() }
+                },
+                PaletteCommand(id: "cmd-outlook-delete", label: "Delete email in Outlook", hotkey: "⌘⌫") {
+                    controller.closePalette()
+                    Task { await controller.deleteOutlookEmail() }
+                },
+            ])
+        }
+
+        if onThreadSurface {
+            all.append(PaletteCommand(id: "cmd-filter", label: "Filter current view", hotkey: "/") {
                 controller.closePalette()
                 controller.toggleInlineFilter()
-            },
+            })
+        }
+
+        all.append(contentsOf: [
             PaletteCommand(id: "cmd-new-folder", label: "New label…", hotkey: "⌘⇧N") {
                 controller.closePalette()
                 controller.startNewLabel()
@@ -128,30 +209,6 @@ struct CommandPaletteView: View {
                 controller.closePalette()
                 Task { await controller.syncAllNow() }
             },
-            PaletteCommand(id: "cmd-star", label: "Star / unstar selected", hotkey: "S") {
-                controller.closePalette()
-                Task { await controller.toggleStar() }
-            },
-            PaletteCommand(id: "cmd-done", label: "Mark done", hotkey: "E") {
-                controller.closePalette()
-                Task { await controller.markDone() }
-            },
-            PaletteCommand(id: "cmd-outlook-archive", label: "Archive email in Outlook", hotkey: "⇧E") {
-                controller.closePalette()
-                Task { await controller.archiveOutlookEmail() }
-            },
-            PaletteCommand(id: "cmd-outlook-delete", label: "Delete email in Outlook", hotkey: "⌘⌫") {
-                controller.closePalette()
-                Task { await controller.deleteOutlookEmail() }
-            },
-            PaletteCommand(id: "cmd-outlook-forward", label: "Forward Outlook email…", hotkey: "⌘⇧F") {
-                controller.closePalette()
-                controller.openForwardCompose()
-            },
-            PaletteCommand(id: "cmd-mute", label: "Mute selected conversation", hotkey: "L") {
-                controller.closePalette()
-                Task { await controller.snoozeLater() }
-            },
             PaletteCommand(id: "cmd-undo", label: "Undo last action", hotkey: "Z") {
                 controller.closePalette()
                 Task { await controller.undoLastAction() }
@@ -164,6 +221,10 @@ struct CommandPaletteView: View {
                 controller.closePalette()
                 controller.toggleTheme()
             },
+            PaletteCommand(id: "cmd-feedback", label: "Report issue / Send feedback (GitHub)…", hotkey: "") {
+                controller.closePalette()
+                controller.openGitHubFeedback()
+            },
             PaletteCommand(id: "cmd-settings", label: "Settings", hotkey: "⌘,") {
                 controller.closePalette()
                 controller.selectSettingsView()
@@ -173,7 +234,7 @@ struct CommandPaletteView: View {
                 controller.closePalette()
                 controller.selectFolder(folder.id)
             }
-        }
+        })
         let q = controller.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return all }
         return all.filter { $0.label.lowercased().contains(q) }
@@ -234,83 +295,90 @@ struct CommandPaletteView: View {
                 } else {
                     let estimatedHeight = CGFloat(visibleThreadHits.count * 38 + commands.count * 38)
                         + CGFloat((!visibleThreadHits.isEmpty ? 28 : 0) + (!visibleThreadHits.isEmpty && !commands.isEmpty ? 28 : 0) + 14)
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            if !visibleThreadHits.isEmpty {
-                                sectionLabel("CONVERSATIONS")
-                                ForEach(Array(visibleThreadHits.enumerated()), id: \.element.id) { idx, row in
-                                    let selected = idx == clampedSelectionIndex
-                                    Button {
-                                        openHit(row)
-                                    } label: {
-                                        HStack(spacing: 12) {
-                                            SourceTile(source: row.source, harness: row.agentHarness, size: 18)
-                                            Text(row.title)
-                                                .font(DreamFont.sans(13.5, weight: selected ? .medium : .regular))
-                                                .foregroundStyle(p.text)
-                                                .lineLimit(1)
-                                            Spacer()
-                                            Text(row.projectName ?? row.channelOrWorkspace ?? row.senderName)
-                                                .font(DreamFont.sans(12))
-                                                .foregroundStyle(p.faint)
-                                                .lineLimit(1)
-                                        }
-                                        .padding(.horizontal, 12)
-                                        .frame(height: 36)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                                .fill(selected ? p.rowSelected : Color.clear)
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                                .strokeBorder(selected ? p.line : Color.clear, lineWidth: 1)
-                                        )
-                                        .padding(.horizontal, 8)
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(DreamPressButtonStyle(scale: 0.99))
-                                }
-                            }
-
-                            if !commands.isEmpty {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 2) {
                                 if !visibleThreadHits.isEmpty {
-                                    sectionLabel("COMMANDS")
-                                }
-                                ForEach(Array(commands.enumerated()), id: \.element.id) { idx, cmd in
-                                    let combinedIndex = visibleThreadHits.count + idx
-                                    let selected = combinedIndex == clampedSelectionIndex
-                                    Button(action: cmd.run) {
-                                        HStack(spacing: 12) {
-                                            Text("›")
-                                                .font(DreamFont.sans(14, weight: .semibold))
-                                                .foregroundStyle(selected ? p.accent : p.faint)
-                                                .frame(width: 12)
-                                            Text(cmd.label)
-                                                .font(DreamFont.sans(13.5, weight: selected ? .medium : .regular))
-                                                .foregroundStyle(p.text)
-                                            Spacer()
-                                            if !cmd.hotkey.isEmpty {
-                                                KeycapBadge(key: cmd.hotkey)
+                                    sectionLabel("CONVERSATIONS")
+                                    ForEach(Array(visibleThreadHits.enumerated()), id: \.element.id) { idx, row in
+                                        let selected = idx == clampedSelectionIndex
+                                        Button {
+                                            openHit(row)
+                                        } label: {
+                                            HStack(spacing: 12) {
+                                                SourceTile(source: row.source, harness: row.agentHarness, size: 18)
+                                                Text(row.title)
+                                                    .font(DreamFont.sans(13.5, weight: selected ? .medium : .regular))
+                                                    .foregroundStyle(p.text)
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                Text(row.projectName ?? row.channelOrWorkspace ?? row.senderName)
+                                                    .font(DreamFont.sans(12))
+                                                    .foregroundStyle(p.faint)
+                                                    .lineLimit(1)
                                             }
+                                            .padding(.horizontal, 12)
+                                            .frame(height: 36)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                                    .fill(selected ? p.rowSelected : Color.clear)
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                                    .strokeBorder(selected ? p.line : Color.clear, lineWidth: 1)
+                                            )
+                                            .padding(.horizontal, 8)
+                                            .contentShape(Rectangle())
                                         }
-                                        .padding(.horizontal, 12)
-                                        .frame(height: 36)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                                .fill(selected ? p.rowSelected : Color.clear)
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                                .strokeBorder(selected ? p.line : Color.clear, lineWidth: 1)
-                                        )
-                                        .padding(.horizontal, 8)
-                                        .contentShape(Rectangle())
+                                        .buttonStyle(DreamPressButtonStyle(scale: 0.99))
+                                        .id("palette-\(idx)")
                                     }
-                                    .buttonStyle(DreamPressButtonStyle(scale: 0.99))
+                                }
+
+                                if !commands.isEmpty {
+                                    if !visibleThreadHits.isEmpty {
+                                        sectionLabel("COMMANDS")
+                                    }
+                                    ForEach(Array(commands.enumerated()), id: \.element.id) { idx, cmd in
+                                        let combinedIndex = visibleThreadHits.count + idx
+                                        let selected = combinedIndex == clampedSelectionIndex
+                                        Button(action: cmd.run) {
+                                            HStack(spacing: 12) {
+                                                Text("›")
+                                                    .font(DreamFont.sans(14, weight: .semibold))
+                                                    .foregroundStyle(selected ? p.accent : p.faint)
+                                                    .frame(width: 12)
+                                                Text(cmd.label)
+                                                    .font(DreamFont.sans(13.5, weight: selected ? .medium : .regular))
+                                                    .foregroundStyle(p.text)
+                                                Spacer()
+                                                if !cmd.hotkey.isEmpty {
+                                                    KeycapBadge(key: cmd.hotkey)
+                                                }
+                                            }
+                                            .padding(.horizontal, 12)
+                                            .frame(height: 36)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                                    .fill(selected ? p.rowSelected : Color.clear)
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                                    .strokeBorder(selected ? p.line : Color.clear, lineWidth: 1)
+                                            )
+                                            .padding(.horizontal, 8)
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(DreamPressButtonStyle(scale: 0.99))
+                                        .id("palette-\(combinedIndex)")
+                                    }
                                 }
                             }
+                            .padding(.vertical, 6)
                         }
-                        .padding(.vertical, 6)
+                        .onChange(of: clampedSelectionIndex) { _, nextIdx in
+                            proxy.scrollTo("palette-\(nextIdx)", anchor: .center)
+                        }
                     }
                     .frame(height: min(336, estimatedHeight))
                     .onChange(of: controller.paletteSelectionIndex) { _, raw in

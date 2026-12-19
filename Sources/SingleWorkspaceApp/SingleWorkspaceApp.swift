@@ -213,7 +213,7 @@ struct SingleWorkspaceApp: App {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
 
                 Button("Hand Off to Orca Agent…") {
-                    guard !controller.isOAuthModalVisible else { return }
+                    guard !controller.isOAuthModalVisible, !controller.hasAnyModalOpen else { return }
                     let visibleHuman = (controller.destination == .inbox || controller.isSplitChannelDestination)
                         && controller.activeThread != nil
                         && controller.activeThread?.summary.source != .orca
@@ -236,25 +236,37 @@ struct SingleWorkspaceApp: App {
                 .keyboardShortcut("u", modifiers: [.command, .shift])
 
                 Button("Forward Outlook Email…") {
-                    guard !controller.isOAuthModalVisible else { return }
-                    if (controller.destination == .inbox || controller.isSplitChannelDestination),
-                       let thread = controller.activeThread, thread.summary.source == .outlook {
-                        controller.openForwardCompose(for: thread)
-                    }
+                    guard !controller.isOAuthModalVisible, !controller.hasAnyModalOpen else { return }
+                    controller.openForwardCompose()
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
 
                 Button("Archive in Outlook") {
-                    guard !controller.isOAuthModalVisible else { return }
+                    guard !controller.isOAuthModalVisible, !controller.hasAnyModalOpen else { return }
                     Task { await controller.archiveOutlookEmail() }
                 }
-                .keyboardShortcut("e", modifiers: .shift)
 
                 Button("Delete in Outlook") {
-                    guard !controller.isOAuthModalVisible else { return }
+                    guard !controller.isOAuthModalVisible, !controller.hasAnyModalOpen else { return }
                     Task { await controller.deleteOutlookEmail() }
                 }
-                .keyboardShortcut(.delete, modifiers: .command)
+
+                Divider()
+
+                Button("Send Later…") {
+                    guard !controller.isOAuthModalVisible else { return }
+                    controller.openSendLater()
+                }
+                .keyboardShortcut(.return, modifiers: [.command, .shift])
+
+                Button("Scheduled Messages…") {
+                    guard !controller.isOAuthModalVisible, !controller.scheduledMessages.isEmpty else { return }
+                    controller.dismissAllOverlays()
+                    controller.isScheduledListOpen = true
+                }
+                .disabled(controller.scheduledMessages.isEmpty)
+
+                Divider()
 
                 Button("Switch Agent View (By Project / Unified Flow)") {
                     guard !controller.isOAuthModalVisible else { return }
@@ -278,12 +290,18 @@ struct SingleWorkspaceApp: App {
 
                 Button("Keyboard Shortcuts") {
                     guard !controller.isOAuthModalVisible else { return }
-                    controller.showShortcutsOverlay.toggle()
+                    let opening = !controller.showShortcutsOverlay
+                    if opening { controller.dismissAllOverlays() }
+                    controller.showShortcutsOverlay = opening
                 }
 
                 Button("Open Setup Guide…") {
                     guard !controller.isOAuthModalVisible else { return }
                     controller.reopenOnboarding()
+                }
+
+                Button("Report Issue / Feedback…") {
+                    controller.openGitHubFeedback()
                 }
             }
         }

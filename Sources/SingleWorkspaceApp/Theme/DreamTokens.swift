@@ -13,6 +13,7 @@ public enum ThemeMode: String, CaseIterable, Identifiable, Sendable {
 /// Source: DESIGN.md extracted from Dream's shipped renderer/src/styles.css + App.css.
 public struct DreamPalette: Sendable {
     public let isDark: Bool
+    public let fluid: FluidUIConfig
 
     // Surfaces
     public let paper: Color
@@ -70,6 +71,7 @@ public struct DreamPalette: Sendable {
 
     public static let light = DreamPalette(
         isDark: false,
+        fluid: .default,
         paper: Color(hex: 0xF7F5F0),
         appBg: Color(hex: 0xFEFEFE),
         appSurface: Color(hex: 0xF8F8FA),
@@ -110,6 +112,7 @@ public struct DreamPalette: Sendable {
 
     public static let dark = DreamPalette(
         isDark: true,
+        fluid: .default,
         paper: Color(hex: 0x24262A),
         appBg: Color(hex: 0x1A1C1F),
         appSurface: Color(hex: 0x222428),
@@ -131,8 +134,8 @@ public struct DreamPalette: Sendable {
         accentText: Color(hex: 0xF49260),
         success: Color(hex: 0x7BC47F),
         successSoft: Color(red: 123 / 255, green: 196 / 255, blue: 127 / 255, opacity: 0.12),
-        danger: Color(hex: 0xF0705A),
-        dangerSoft: Color(red: 238 / 255, green: 96 / 255, blue: 24 / 255, opacity: 0.12),
+        danger: Color(hex: 0xF87171),
+        dangerSoft: Color(red: 248 / 255, green: 113 / 255, blue: 113 / 255, opacity: 0.14),
         primaryButtonBg: Color(hex: 0xEDEEF0),
         primaryButtonFg: Color(hex: 0x1A1C1F),
         brandClaude: Color(hex: 0xD97757),
@@ -153,11 +156,35 @@ public struct DreamPalette: Sendable {
         return base.applying(fluid: fluid)
     }
 
+    public var cardRadius: CGFloat {
+        switch fluid.cornerStyle {
+        case .sharp: 5
+        case .standard: 9
+        case .soft: 13
+        }
+    }
+
+    public var modalRadius: CGFloat {
+        switch fluid.cornerStyle {
+        case .sharp: 7
+        case .standard: 12
+        case .soft: 16
+        }
+    }
+
+    public var infoText: Color {
+        isDark ? Color(hex: 0x93C5FD) : Color(hex: 0x1D4ED8)
+    }
+
+    public var infoSoft: Color {
+        isDark ? Color(hex: 0x3B82F6, opacity: 0.18) : Color(hex: 0x2563EB, opacity: 0.11)
+    }
+
     public func applying(fluid: FluidUIConfig) -> DreamPalette {
-        guard fluid.accent != .vermilion else { return self }
         let colors = fluid.accent.colors(isDark: isDark)
         return DreamPalette(
             isDark: isDark,
+            fluid: fluid,
             paper: paper,
             appBg: appBg,
             appSurface: appSurface,
@@ -174,9 +201,9 @@ public struct DreamPalette: Sendable {
             text: text,
             dim: dim,
             faint: faint,
-            accent: colors.accent,
-            accentSoft: colors.soft,
-            accentText: colors.text,
+            accent: fluid.accent == .vermilion ? accent : colors.accent,
+            accentSoft: fluid.accent == .vermilion ? accentSoft : colors.soft,
+            accentText: fluid.accent == .vermilion ? accentText : colors.text,
             success: success,
             successSoft: successSoft,
             danger: danger,
@@ -397,6 +424,18 @@ public struct FluidUIConfig: Codable, Equatable, Sendable {
         self.translucentSidebar = translucentSidebar
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = FluidUIConfig.default
+        self.accent = (try? c.decodeIfPresent(FluidAccent.self, forKey: .accent)) ?? d.accent
+        self.density = (try? c.decodeIfPresent(FluidDensity.self, forKey: .density)) ?? d.density
+        self.fontFamily = (try? c.decodeIfPresent(FluidFontChoice.self, forKey: .fontFamily)) ?? d.fontFamily
+        self.textScale = (try? c.decodeIfPresent(FluidTextScale.self, forKey: .textScale)) ?? d.textScale
+        self.cornerStyle = (try? c.decodeIfPresent(FluidCornerStyle.self, forKey: .cornerStyle)) ?? d.cornerStyle
+        self.sidebarWidth = (try? c.decodeIfPresent(FluidSidebarWidth.self, forKey: .sidebarWidth)) ?? d.sidebarWidth
+        self.translucentSidebar = (try? c.decodeIfPresent(Bool.self, forKey: .translucentSidebar)) ?? d.translucentSidebar
+    }
+
     public static var configFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config", isDirectory: true)
@@ -423,99 +462,105 @@ public struct FluidUIConfig: Codable, Equatable, Sendable {
     }
 
     /// Deterministic <1ms local parser for plain-English cosmetic UI tweaks (e.g. "compact rows, cobalt accent, sharp corners").
+    /// Uses strict word boundaries so normal words like "unread", "microsoft", or "preset" never misfire.
     public func applyingNaturalLanguage(_ rawPrompt: String) -> (config: FluidUIConfig, changes: [String], requestedTheme: ThemeMode?) {
         let lower = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lower.isEmpty else { return (self, [], nil) }
+
+        func matches(_ phrase: String) -> Bool {
+            let escaped = NSRegularExpression.escapedPattern(for: phrase)
+            return lower.range(of: "\\b\(escaped)\\b", options: .regularExpression) != nil
+        }
 
         var next = self
         var changes: [String] = []
         var theme: ThemeMode? = nil
 
-        if lower.contains("reset") || lower.contains("default ui") || lower.contains("restore default") {
+        if matches("reset") || matches("default ui") || matches("restore default") || matches("reset ui") {
             return (.default, ["Reset Fluid UI to defaults"], nil)
         }
 
         // Theme
-        if lower.contains("dark mode") || lower.contains("dark theme") || lower == "dark" {
+        if matches("dark mode") || matches("dark theme") || lower == "dark" {
             theme = .dark
             changes.append("Dark theme")
-        } else if lower.contains("light mode") || lower.contains("light theme") || lower == "light" {
+        } else if matches("light mode") || matches("light theme") || lower == "light" {
             theme = .light
             changes.append("Light theme")
         }
 
         // Accent color
-        if lower.contains("blue") || lower.contains("cobalt") {
+        if matches("blue") || matches("cobalt") {
             next.accent = .cobalt
             changes.append("Cobalt accent")
-        } else if lower.contains("green") || lower.contains("emerald") || lower.contains("mint") {
+        } else if matches("green") || matches("emerald") || matches("mint") {
             next.accent = .emerald
             changes.append("Emerald accent")
-        } else if lower.contains("purple") || lower.contains("violet") || lower.contains("indigo") {
+        } else if matches("purple") || matches("violet") || matches("indigo") {
             next.accent = .violet
             changes.append("Violet accent")
-        } else if lower.contains("pink") || lower.contains("rose") || lower.contains("red") || lower.contains("crimson") {
+        } else if matches("pink") || matches("rose") || matches("red") || matches("crimson") {
             next.accent = .rose
             changes.append("Rose accent")
-        } else if lower.contains("mono") && lower.contains("accent") || lower.contains("graphite") || lower.contains("minimal") || lower.contains("grey") || lower.contains("gray") {
+        } else if (matches("mono") && matches("accent")) || matches("graphite") || matches("minimal") || matches("grey") || matches("gray") {
             next.accent = .graphite
             changes.append("Graphite accent")
-        } else if lower.contains("orange") || lower.contains("vermilion") {
+        } else if matches("orange") || matches("vermilion") {
             next.accent = .vermilion
             changes.append("Vermilion accent")
         }
 
         // Density
-        if lower.contains("compact") || lower.contains("dense") || lower.contains("tighter") || lower.contains("tight rows") {
+        if matches("compact") || matches("dense") || matches("tighter") || matches("tight rows") {
             next.density = .compact
             changes.append("Compact row density")
-        } else if lower.contains("spacious") || lower.contains("comfortable") || lower.contains("roomy") || lower.contains("more padding") {
+        } else if matches("spacious") || matches("comfortable") || matches("roomy") || matches("more padding") {
             next.density = .comfortable
             changes.append("Spacious row density")
         }
 
         // Font family
-        if lower.contains("sf pro") || lower.contains("system font") || lower.contains("apple font") {
+        if matches("sf pro") || matches("system font") || matches("apple font") {
             next.fontFamily = .system
             changes.append("SF Pro font")
-        } else if lower.contains("monospace") || lower.contains("mono font") || lower.contains("terminal font") {
+        } else if matches("monospace") || matches("mono font") || matches("terminal font") {
             next.fontFamily = .mono
             changes.append("Monospace font")
-        } else if lower.contains("geist") {
+        } else if matches("geist") {
             next.fontFamily = .geist
             changes.append("Geist font")
         }
 
         // Text scale
-        if lower.contains("larger text") || lower.contains("bigger text") || lower.contains("bigger font") || lower.contains("large font") || lower.contains("increase font") {
+        if matches("larger text") || matches("bigger text") || matches("bigger font") || matches("large font") || matches("increase font") {
             next.textScale = .large
             changes.append("Larger text")
-        } else if lower.contains("smaller text") || lower.contains("smaller font") || lower.contains("small font") || lower.contains("decrease font") {
+        } else if matches("smaller text") || matches("smaller font") || matches("small font") || matches("decrease font") {
             next.textScale = .compact
             changes.append("Smaller text")
         }
 
         // Corners
-        if lower.contains("sharp") || lower.contains("square") || lower.contains("less rounded") {
+        if matches("sharp") || matches("square") || matches("less rounded") {
             next.cornerStyle = .sharp
             changes.append("Sharp corners")
-        } else if lower.contains("soft") || lower.contains("rounder") || lower.contains("rounded") || lower.contains("pill") {
+        } else if matches("soft") || matches("rounder") || matches("rounded") || matches("pill") {
             next.cornerStyle = .soft
             changes.append("Soft corners")
         }
 
         // Sidebar width & vibrancy
-        if lower.contains("narrow sidebar") || lower.contains("slimmer sidebar") || lower.contains("smaller sidebar") {
+        if matches("narrow sidebar") || matches("slimmer sidebar") || matches("smaller sidebar") {
             next.sidebarWidth = .narrow
             changes.append("Narrow sidebar")
-        } else if lower.contains("wider sidebar") || lower.contains("wide sidebar") || lower.contains("bigger sidebar") {
+        } else if matches("wider sidebar") || matches("wide sidebar") || matches("bigger sidebar") {
             next.sidebarWidth = .wide
             changes.append("Wide sidebar")
         }
-        if lower.contains("solid sidebar") || lower.contains("no vibrancy") || lower.contains("opaque sidebar") || lower.contains("disable blur") {
+        if matches("solid sidebar") || matches("no vibrancy") || matches("opaque sidebar") || matches("disable blur") {
             next.translucentSidebar = false
             changes.append("Solid sidebar")
-        } else if lower.contains("translucent") || lower.contains("glass") || lower.contains("vibrancy") {
+        } else if matches("translucent") || matches("glass") || matches("vibrancy") {
             next.translucentSidebar = true
             changes.append("Translucent sidebar")
         }

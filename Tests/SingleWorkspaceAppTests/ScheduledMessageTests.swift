@@ -195,4 +195,44 @@ final class ScheduledMessageTests {
         #expect(controller.composeDraft.isForward)
         #expect(controller.composeDraft.to == "legal@example.com")
     }
+
+    @Test("Editing a scheduled compose email opens it even when another unsent draft exists, and FluidUI tolerates partial JSON & word boundaries")
+    func editScheduledPromotesDraftAndFluidUIHardening() async throws {
+        let controller = try await launch()
+        var existing = ComposeDraft()
+        existing.to = "existing@example.com"
+        existing.body = "Unrelated draft"
+        controller.composeDraft = existing
+
+        var scheduledMail = ComposeDraft()
+        scheduledMail.to = "scheduled@example.com"
+        scheduledMail.subject = "Quarterly Sync"
+        scheduledMail.body = "Scheduled body"
+        controller.scheduledMessages = [
+            ScheduledMessage(id: "sched-1", recipient: "scheduled@example.com", content: .compose(scheduledMail), sendAt: Date().addingTimeInterval(600))
+        ]
+
+        await controller.editScheduledMessage(id: "sched-1")
+        #expect(controller.isComposeOpen)
+        #expect(controller.composeDraft == scheduledMail)
+
+        // Discarding edited scheduled draft restores parked existing draft
+        controller.discardComposeDraft()
+        #expect(controller.composeDraft == existing)
+
+        // Fluid UI partial JSON & word-boundary NLP safety
+        let partial = try JSONDecoder().decode(FluidUIConfig.self, from: Data(#"{"accent":"cobalt","density":"compact"}"#.utf8))
+        #expect(partial.accent == .cobalt)
+        #expect(partial.density == .compact)
+        #expect(partial.fontFamily == .geist)
+        #expect(partial.translucentSidebar == true)
+
+        let noFalsePositive = FluidUIConfig.default.applyingNaturalLanguage("Highlight unread rows in Microsoft Teams preset")
+        #expect(noFalsePositive.changes.isEmpty)
+        #expect(noFalsePositive.config == .default)
+
+        let palette = DreamPalette.forMode(.light, fluid: FluidUIConfig(fontFamily: .mono, textScale: .large))
+        #expect(palette.fluid.fontFamily == .mono)
+        #expect(palette.fluid.textScale == .large)
+    }
 }

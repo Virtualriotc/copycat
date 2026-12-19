@@ -242,30 +242,42 @@ struct KeycapBadge: View {
         Text(key)
             .font(DreamFont.mono(10, weight: .medium))
             .monospacedDigit()
-            .foregroundStyle(highlighted ? Color.white : p.dim)
+            .foregroundStyle(highlighted ? p.primaryButtonFg : p.dim)
             .padding(.horizontal, 5)
             .frame(minWidth: 18, minHeight: 18)
-            .background(highlighted ? p.accent : p.wash)
+            .background(highlighted ? p.primaryButtonBg : p.wash)
             .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .strokeBorder(highlighted ? p.accent : p.lineStrong, lineWidth: 1)
+                    .strokeBorder(highlighted ? p.primaryButtonBg : p.lineStrong, lineWidth: 1)
             )
     }
 }
 
-/// Deterministic pastel circular initials avatar.
+/// Deterministic subtle architectural initials avatar.
 struct AvatarCircle: View {
     let name: String
     var isUser: Bool = false
     var size: CGFloat = 22
+    var tint: Color? = nil
     @Environment(\.dream) private var p
 
     private static let lightGrounds: [Color] = [
-        Color(hex: 0xD9D3F5),
-        Color(hex: 0xCFE3DC),
-        Color(hex: 0xF6D9C8),
-        Color(hex: 0xE6E4F0)
+        Color(hex: 0xE2E6F3),
+        Color(hex: 0xDCEAE5),
+        Color(hex: 0xF1E4DA),
+        Color(hex: 0xEAE4F2),
+        Color(hex: 0xDCE7EE),
+        Color(hex: 0xECE7DC)
+    ]
+
+    private static let darkGrounds: [Color] = [
+        Color(hex: 0x2B3040),
+        Color(hex: 0x263532),
+        Color(hex: 0x3A302B),
+        Color(hex: 0x332D3D),
+        Color(hex: 0x27333A),
+        Color(hex: 0x36332B)
     ]
 
     private var initials: String {
@@ -278,13 +290,15 @@ struct AvatarCircle: View {
 
     private var bg: Color {
         if isUser { return p.isDark ? p.dim : Color(hex: 0x3B3D44) }
-        if p.isDark { return p.washStrong }
-        let hash = abs(name.unicodeScalars.reduce(0) { $0 &+ Int($1.value) })
-        return Self.lightGrounds[hash % Self.lightGrounds.count]
+        if let tint { return tint.opacity(p.isDark ? 0.22 : 0.14) }
+        let hash = abs(name.lowercased().unicodeScalars.reduce(0) { $0 &* 31 &+ Int($1.value) })
+        let grounds = p.isDark ? Self.darkGrounds : Self.lightGrounds
+        return grounds[hash % grounds.count]
     }
 
     private var fg: Color {
         if isUser { return p.isDark ? p.appBg : .white }
+        if let tint { return tint }
         return p.text
     }
 
@@ -295,7 +309,7 @@ struct AvatarCircle: View {
             .frame(width: size, height: size)
             .background(bg)
             .clipShape(Circle())
-            .overlay(Circle().strokeBorder(p.line, lineWidth: 1))
+            .overlay(Circle().strokeBorder(tint?.opacity(p.isDark ? 0.32 : 0.22) ?? p.line, lineWidth: 1))
     }
 }
 
@@ -305,6 +319,7 @@ struct CircleActionButton: View {
     let tooltip: String
     var isActive: Bool = false
     var activeColor: Color? = nil
+    var hoverColor: Color? = nil
     let action: () -> Void
     @Environment(\.dream) private var p
     @State private var hovered = false
@@ -313,7 +328,7 @@ struct CircleActionButton: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(isActive ? (activeColor ?? p.accent) : (hovered ? p.text : p.dim))
+                .foregroundStyle(isActive ? (activeColor ?? p.accent) : (hovered ? (hoverColor ?? p.text) : p.dim))
                 .frame(width: 27, height: 27)
                 .background(hovered ? p.washStrong : (isActive ? p.wash : Color.clear))
                 .clipShape(Circle())
@@ -525,10 +540,15 @@ struct RichMessageBodyView: View {
             }
         }
 
-        // Style all links subtly and unmistakably
-        for run in attr.runs where run.link != nil {
-            attr[run.range].foregroundColor = linkColor
-            attr[run.range].underlineStyle = .single
+        // Strip any untrusted Markdown link schemes (file://, smb://, ssh://, etc.) and style safe links cleanly
+        for run in attr.runs {
+            guard let link = run.link else { continue }
+            if SafeURL.isAllowedProseLink(link) {
+                attr[run.range].foregroundColor = linkColor
+                attr[run.range].underlineStyle = .single
+            } else {
+                attr[run.range].link = nil
+            }
         }
         return attr
     }
