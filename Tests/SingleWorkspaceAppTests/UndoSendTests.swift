@@ -148,4 +148,56 @@ struct UndoSendTests {
         #expect(controller.composeDraft == written)
         #expect(controller.activeToast?.isError == true)
     }
+
+    @Test("Forward preserves an existing compose draft, survives Esc when edited, and returns on failed queue")
+    func forwardDraftSafetyAndParity() async throws {
+        let controller = try await makeController()
+        let outlook = ThreadDetail(
+            summary: InboxRowSummary(
+                id: "outlook-fwd-1",
+                source: .outlook,
+                scope: .work,
+                bucket: .needsYou,
+                replyState: .needsYourReply,
+                priority: .high,
+                isUnread: true,
+                senderName: "Alex Rivera",
+                title: "Q4 API Latency",
+                preview: "Attached the p99 breakdown",
+                updatedAt: Date(),
+                externalId: "graph-msg-123"
+            ),
+            whereLabel: "Outlook",
+            messages: [
+                MessageItem(id: "m1", threadId: "outlook-fwd-1", authorName: "Alex Rivera", isFromUser: false, body: "Attached the p99 breakdown", timestamp: Date())
+            ]
+        )
+        try await controller.database.upsertThreads([outlook], preserveUserBucket: false, pruneSource: nil)
+        await controller.reloadAll()
+
+        // Existing unsent compose draft should not be lost when opening Forward and cancelling empty
+        controller.openCompose()
+        controller.composeDraft.to = "existing@example.com"
+        controller.composeDraft.body = "Keep me"
+        controller.closeCompose()
+
+        controller.openForwardCompose(for: outlook)
+        #expect(controller.composeDraft.isForward)
+        #expect(controller.composeDraft.subject == "Fwd: Q4 API Latency")
+        controller.closeCompose()
+        #expect(!controller.composeDraft.isForward)
+        #expect(controller.composeDraft.body == "Keep me")
+
+        // Typed forward survives Esc and returns when delivery cannot be queued (signed out)
+        controller.openForwardCompose(for: outlook)
+        controller.composeDraft.to = "sam@example.com"
+        controller.composeDraft.body = "FYI on p99"
+        let forwardWritten = controller.composeDraft
+        controller.closeCompose()
+        #expect(controller.composeDraft == forwardWritten)
+
+        await controller.sendComposeDraft()
+        #expect(controller.composeDraft == forwardWritten)
+        #expect(controller.activeToast?.isError == true)
+    }
 }

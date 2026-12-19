@@ -153,4 +153,46 @@ final class ScheduledMessageTests {
         #expect(drafts.replies == ["thread-maya": "Hi"])
         #expect(drafts.scheduled == nil)
     }
+
+    @Test("Forward can be scheduled even with an empty note and restored via Edit")
+    func scheduleForwardWithoutComment() async throws {
+        let controller = try await launch()
+        let outlook = ThreadDetail(
+            summary: InboxRowSummary(
+                id: "outlook-sched-fwd",
+                source: .outlook,
+                scope: .work,
+                bucket: .needsYou,
+                priority: .high,
+                isUnread: false,
+                senderName: "Alex Rivera",
+                title: "Contract Renewal",
+                preview: "Attached PDF",
+                updatedAt: Date(),
+                externalId: "graph-msg-999"
+            ),
+            whereLabel: "Outlook",
+            messages: []
+        )
+        try await controller.database.upsertThreads([outlook], preserveUserBucket: false, pruneSource: nil)
+        await controller.reloadAll()
+
+        controller.openForwardCompose(for: outlook)
+        controller.composeDraft.to = "legal@example.com"
+        #expect(controller.canSendComposeDraft)
+        controller.openSendLater()
+        #expect(controller.sendLaterTarget == .compose)
+        await controller.scheduleMessage(at: Date().addingTimeInterval(600))
+
+        #expect(controller.scheduledMessages.count == 1)
+        let scheduled = try #require(controller.scheduledMessages.first)
+        #expect(scheduled.threadId == "outlook-sched-fwd")
+        #expect(scheduled.text == "Fwd: Contract Renewal")
+
+        await controller.editScheduledMessage(id: scheduled.id)
+        #expect(controller.scheduledMessages.isEmpty)
+        #expect(controller.isComposeOpen)
+        #expect(controller.composeDraft.isForward)
+        #expect(controller.composeDraft.to == "legal@example.com")
+    }
 }

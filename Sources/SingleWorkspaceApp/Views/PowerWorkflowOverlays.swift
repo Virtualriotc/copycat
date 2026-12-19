@@ -480,39 +480,19 @@ struct QuickComposeOverlay: View {
     @Environment(\.dream) private var p
 
     @State private var showCC: Bool = false
-    @State private var forwardTo: String = ""
-    @State private var forwardSubject: String = ""
-    @State private var forwardComment: String = ""
     @FocusState private var toFocused: Bool
     @FocusState private var bodyFocused: Bool
 
-    private var isForwardMode: Bool { controller.forwardSourceThread != nil }
     private var draft: ComposeDraft { controller.composeDraft }
+    private var isForwardMode: Bool { draft.isForward }
 
     private var teamsTargets: [InboxRowSummary] {
         controller.allWorkRows.filter { $0.source == .teams }
     }
 
-    private var activeToBinding: Binding<String> {
-        isForwardMode ? $forwardTo : $controller.composeDraft.to
-    }
-
-    private var activeSubjectBinding: Binding<String> {
-        isForwardMode ? $forwardSubject : $controller.composeDraft.subject
-    }
-
-    private var activeBodyBinding: Binding<String> {
-        isForwardMode ? $forwardComment : $controller.composeDraft.body
-    }
-
-    private var activeToText: String { isForwardMode ? forwardTo : draft.to }
-    private var activeBodyText: String { isForwardMode ? forwardComment : draft.body }
-
     private var contactSuggestions: [ColleagueContact] {
         let activeInput: String
-        if isForwardMode {
-            activeInput = forwardTo
-        } else if draft.channel == .teams && draft.teamsMode == .newDM {
+        if !isForwardMode && draft.channel == .teams && draft.teamsMode == .newDM {
             activeInput = draft.teamsDMRecipient
         } else {
             activeInput = draft.to
@@ -582,12 +562,12 @@ struct QuickComposeOverlay: View {
                                 .font(DreamFont.sans(12, weight: .medium))
                                 .foregroundStyle(p.faint)
                                 .frame(width: 48, alignment: .leading)
-                            TextField("name@company.com (comma-separated)", text: activeToBinding)
+                            TextField("name@company.com (comma-separated)", text: $controller.composeDraft.to)
                                 .textFieldStyle(.plain)
                                 .font(DreamFont.sans(13))
                                 .foregroundStyle(p.text)
                                 .focused($toFocused)
-                                .onChange(of: activeToText) { _, val in
+                                .onChange(of: draft.to) { _, val in
                                     let token = val.split(separator: ",").last.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
                                     if token.count >= 2 && !token.contains("@") {
                                         controller.searchComposeContacts(query: token)
@@ -646,11 +626,25 @@ struct QuickComposeOverlay: View {
                                 .font(DreamFont.sans(12, weight: .medium))
                                 .foregroundStyle(p.faint)
                                 .frame(width: 48, alignment: .leading)
-                            TextField("Subject", text: activeSubjectBinding)
-                                .textFieldStyle(.plain)
-                                .font(DreamFont.sans(13, weight: .medium))
-                                .foregroundStyle(p.text)
-                                .disabled(isForwardMode)
+                            if isForwardMode {
+                                Text(draft.subject.isEmpty ? "Forwarded email" : draft.subject)
+                                    .font(DreamFont.sans(13, weight: .medium))
+                                    .foregroundStyle(p.dim)
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text("Original subject & attachments")
+                                    .font(DreamFont.sans(10.5))
+                                    .foregroundStyle(p.faint)
+                                    .padding(.horizontal, 7)
+                                    .frame(height: 20)
+                                    .background(p.wash)
+                                    .clipShape(Capsule())
+                            } else {
+                                TextField("Subject", text: $controller.composeDraft.subject)
+                                    .textFieldStyle(.plain)
+                                    .font(DreamFont.sans(13, weight: .medium))
+                                    .foregroundStyle(p.text)
+                            }
                         }
                         .padding(.vertical, 6)
                         .overlay(alignment: .bottom) { Rectangle().fill(p.lineSubtle).frame(height: 1) }
@@ -733,7 +727,7 @@ struct QuickComposeOverlay: View {
                     }
 
                     ZStack(alignment: .topLeading) {
-                        TextEditor(text: activeBodyBinding)
+                        TextEditor(text: $controller.composeDraft.body)
                             .font(DreamFont.sans(13.5))
                             .foregroundStyle(p.text)
                             .scrollContentBackground(.hidden)
@@ -741,7 +735,7 @@ struct QuickComposeOverlay: View {
                             .frame(height: 168)
                             .padding(8)
 
-                        if activeBodyText.isEmpty {
+                        if draft.body.isEmpty {
                             Text(isForwardMode ? "Optional note to include…" : (draft.channel == .outlook ? "Write your email…" : "Write a Teams message…"))
                                 .font(DreamFont.sans(13.5))
                                 .foregroundStyle(p.faint)
@@ -768,11 +762,9 @@ struct QuickComposeOverlay: View {
                         }
                         Spacer()
 
-                        let canSend: Bool = isForwardMode
-                            ? (controller.m365Auth.signedIn && forwardTo.contains("@"))
-                            : controller.canSendComposeDraft
+                        let canSend = controller.canSendComposeDraft
 
-                        if !isForwardMode && !draft.isEmpty {
+                        if !draft.isEmpty || isForwardMode {
                             Button("Discard") { controller.discardComposeDraft() }
                                 .font(DreamFont.sans(12))
                                 .foregroundStyle(p.dim)
@@ -780,9 +772,7 @@ struct QuickComposeOverlay: View {
                                 .help("Delete this draft. Esc keeps it")
                         }
 
-                        if !isForwardMode {
-                            SendLaterButton(enabled: canSend) { controller.openSendLater() }
-                        }
+                        SendLaterButton(enabled: canSend) { controller.openSendLater() }
 
                         Button {
                             sendAction()
@@ -811,13 +801,9 @@ struct QuickComposeOverlay: View {
             .padding(.top, 56)
         }
         .onAppear {
-            if let fwd = controller.forwardSourceThread {
-                let rawSubj = fwd.summary.title
-                forwardSubject = rawSubj.lowercased().hasPrefix("fwd:") ? rawSubj : "Fwd: \(rawSubj)"
-                forwardTo = ""
-                forwardComment = ""
-                toFocused = true
-                bodyFocused = false
+            if isForwardMode {
+                toFocused = draft.to.isEmpty
+                bodyFocused = !toFocused
             } else {
                 if !teamsTargets.contains(where: { $0.id == draft.teamsThreadId }) {
                     // Never point a written draft at someone else: if its chat is gone, the user picks again.
@@ -831,29 +817,13 @@ struct QuickComposeOverlay: View {
     }
 
     private func applyContact(_ person: ColleagueContact) {
-        if isForwardMode {
-            var parts = forwardTo.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
-            if !parts.isEmpty { parts.removeLast() }
-            parts.append(person.email)
-            forwardTo = parts.joined(separator: ", ")
-        } else {
-            var parts = draft.to.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
-            if !parts.isEmpty { parts.removeLast() }
-            parts.append(person.email)
-            controller.composeDraft.to = parts.joined(separator: ", ")
-        }
+        var parts = draft.to.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
+        if !parts.isEmpty { parts.removeLast() }
+        parts.append(person.email)
+        controller.composeDraft.to = parts.joined(separator: ", ")
     }
 
     private func sendAction() {
-        if let fwd = controller.forwardSourceThread {
-            let trimmedBody = forwardComment.trimmingCharacters(in: .whitespacesAndNewlines)
-            let toList = forwardTo.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            controller.closeCompose()
-            Task {
-                await controller.forwardOutlookEmail(sourceThread: fwd, to: toList, comment: trimmedBody)
-            }
-            return
-        }
         Task { await controller.sendComposeDraft() }
     }
 }

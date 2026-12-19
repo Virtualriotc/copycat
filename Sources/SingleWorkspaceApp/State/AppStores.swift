@@ -60,11 +60,20 @@ public struct ComposeDraft: Codable, Equatable, Sendable {
     public var body: String = ""
     public var teamsThreadId: String = ""
     public var teamsDMRecipient: String = ""
+    public var forwardSourceThreadId: String? = nil
+    public var forwardMessageId: String? = nil
 
     public init() {}
 
+    public var isForward: Bool { forwardSourceThreadId != nil }
+
     public var isEmpty: Bool {
-        [to, cc, subject, body, teamsDMRecipient].allSatisfy {
+        if isForward {
+            return [to, body].allSatisfy {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+        return [to, cc, subject, body, teamsDMRecipient].allSatisfy {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
@@ -230,7 +239,6 @@ public final class WorkspaceController {
     public var isLoadingChannels: Bool = false
     public var outlookMailFolders: [OutlookMailFolder] = []
     public var isLoadingMailFolders: Bool = false
-    public var forwardSourceThread: ThreadDetail? = nil
     public var isFluidUIModalOpen: Bool = false
     public var pendingRemovedThreadIds: Set<String> = []
     public var upcomingEvents: [CalendarEventSummary] = []
@@ -535,7 +543,7 @@ public final class WorkspaceController {
         snoozeTargetRow = nil
         handoffSourceThread = nil
         isComposeOpen = false
-        forwardSourceThread = nil
+        clearEmptyForwardIfNeeded()
         isNewAgentModalOpen = false
         isFluidUIModalOpen = false
         showShortcutsOverlay = false
@@ -1141,7 +1149,6 @@ public final class WorkspaceController {
 
     public func openCompose() {
         dismissAllOverlays()
-        forwardSourceThread = nil
         rebuildKnownContacts()
         if composeDraft.isEmpty {
             composeDraft = heldComposeDrafts.popLast() ?? ComposeDraft()
@@ -1159,7 +1166,7 @@ public final class WorkspaceController {
         func hasText(_ text: String) -> Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let target: SendLaterTarget
         if isComposeOpen {
-            guard forwardSourceThread == nil, canSendComposeDraft else { return }
+            guard canSendComposeDraft else { return }
             target = .compose
         } else {
             guard !hasAnyModalOpen, let thread = activeThread, thread.id == openThreadId,
@@ -1179,7 +1186,11 @@ public final class WorkspaceController {
     }
 
     var canSendComposeDraft: Bool {
-        guard m365Auth.signedIn, !composeDraft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard m365Auth.signedIn || inMemoryMode else { return false }
+        if composeDraft.isForward {
+            return composeDraft.to.contains("@") && !(composeDraft.forwardMessageId ?? "").isEmpty
+        }
+        guard !composeDraft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if composeDraft.channel == .outlook {
             return composeDraft.to.contains("@")
         }
@@ -1190,28 +1201,32 @@ public final class WorkspaceController {
     }
 
     public func discardComposeDraft() {
-        composeDraft = ComposeDraft()
+        composeDraft = heldComposeDrafts.popLast() ?? ComposeDraft()
         closeCompose()
     }
 
-    /// Sends what is in the New Message window. The draft comes back on undo or failed delivery.
+    /// Sends what is in the New Message / Forward window. The draft comes back on undo or failed delivery.
     public func sendComposeDraft() async {
         let draft = composeDraft
         let body = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty else { return }
+        guard draft.isForward || !body.isEmpty else { return }
         composeDraft = ComposeDraft()
         closeCompose()
         let queued: Bool
-        switch draft.channel {
-        case .outlook:
-            queued = await sendNewOutlookEmail(draft)
-        case .teams:
-            if draft.teamsMode == .newDM {
-                let email = draft.teamsDMRecipient.trimmingCharacters(in: .whitespacesAndNewlines)
-                let matchedName = knownContacts.first(where: { $0.email.caseInsensitiveCompare(email) == .orderedSame })?.name ?? email
-                queued = await sendNewTeamsDM(recipientEmail: email, recipientName: matchedName, text: body)
-            } else {
-                queued = await sendComposedTeamsMessage(threadId: draft.teamsThreadId, text: body)
+        if draft.isForward {
+            queued = await forwardOutlookEmail(draft)
+        } else {
+            switch draft.channel {
+            case .outlook:
+                queued = await sendNewOutlookEmail(draft)
+            case .teams:
+                if draft.teamsMode == .newDM {
+                    let email = draft.teamsDMRecipient.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let matchedName = knownContacts.first(where: { $0.email.caseInsensitiveCompare(email) == .orderedSame })?.name ?? email
+                    queued = await sendNewTeamsDM(recipientEmail: email, recipientName: matchedName, text: body)
+                } else {
+                    queued = await sendComposedTeamsMessage(threadId: draft.teamsThreadId, text: body)
+                }
             }
         }
         if !queued { returnComposeDraft(draft) }
@@ -1230,17 +1245,34 @@ public final class WorkspaceController {
         let target = thread ?? activeThread
         guard let target, target.summary.source == .outlook else { return }
         dismissAllOverlays()
-        forwardSourceThread = target
         rebuildKnownContacts()
+        if composeDraft.forwardSourceThreadId != target.id {
+            if !composeDraft.isEmpty {
+                heldComposeDrafts.append(composeDraft)
+            }
+            var draft = ComposeDraft()
+            draft.channel = .outlook
+            let rawSubj = target.summary.title
+            draft.subject = rawSubj.lowercased().hasPrefix("fwd:") ? rawSubj : "Fwd: \(rawSubj)"
+            draft.forwardSourceThreadId = target.id
+            draft.forwardMessageId = target.summary.externalId
+            composeDraft = draft
+        }
         withAnimation(DreamMotion.modalEnter) {
             isComposeOpen = true
         }
     }
 
+    private func clearEmptyForwardIfNeeded() {
+        if composeDraft.isForward && composeDraft.isEmpty {
+            composeDraft = heldComposeDrafts.popLast() ?? ComposeDraft()
+        }
+    }
+
     public func closeCompose() {
+        clearEmptyForwardIfNeeded()
         withAnimation(DreamMotion.modalExit) {
             isComposeOpen = false
-            forwardSourceThread = nil
         }
     }
 
@@ -1725,8 +1757,15 @@ public final class WorkspaceController {
         if !scheduledMessages.isEmpty, await !confirmScheduled(scheduledMessages) { return false }
         let failuresBefore = failedSendCount
         let waiting = await outboxEngine.pauseAll()
-        if !waiting.isEmpty {
-            switch await ask(waiting.map(\.targetLabel)) {
+        let mutationActionIds = Set(pendingSends.compactMap { send -> String? in
+            if case .outlookMutation = send.content { return send.actionId }
+            return nil
+        })
+        let messageWaiting = waiting.filter { !mutationActionIds.contains($0.id) }
+        let mutationWaiting = waiting.filter { mutationActionIds.contains($0.id) }
+
+        if !messageWaiting.isEmpty {
+            switch await ask(messageWaiting.map(\.targetLabel)) {
             case .stay:
                 await outboxEngine.resumeAll()
                 return false
@@ -1739,6 +1778,14 @@ public final class WorkspaceController {
                 }
             case .sendNow:
                 for action in waiting { await outboxEngine.sendNow(actionId: action.id) }
+            }
+        } else if !mutationWaiting.isEmpty {
+            // Never delete or move an Outlook email behind the user's back on quit while it is still undoable.
+            for action in mutationWaiting {
+                guard let send = pendingSends.first(where: { $0.actionId == action.id }),
+                      await outboxEngine.cancel(actionId: action.id) else { continue }
+                finishPendingSend(actionId: action.id)
+                returnToDrafts(send.content)
             }
         }
 
@@ -2200,20 +2247,28 @@ public final class WorkspaceController {
         }
     }
 
-    public func forwardOutlookEmail(sourceThread: ThreadDetail, to: [String], comment: String) async {
+    @discardableResult
+    public func forwardOutlookEmail(_ draft: ComposeDraft) async -> Bool {
         guard await m365MCP.isSignedIn() else {
             showToast(ToastPayload(message: "Sign in to Microsoft 365 in Connections to forward email", isError: true))
-            return
+            return false
         }
-        guard let msgId = sourceThread.summary.externalId, !msgId.isEmpty else {
+        guard let threadId = draft.forwardSourceThreadId,
+              let msgId = draft.forwardMessageId, !msgId.isEmpty else {
             showToast(ToastPayload(message: "Missing Outlook message ID", isError: true))
-            return
+            return false
         }
+        let to = addressList(draft.to)
+        guard !to.isEmpty else {
+            showToast(ToastPayload(message: "Add at least one valid recipient email address", isError: true))
+            return false
+        }
+        let comment = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetLabel = to.first ?? "Recipient"
         let mcp = self.m365MCP
         showKeyHUD("⌘↵", "Forwarding in 5s")
-        if let action = try? await outboxEngine.enqueue(
-            threadId: "forward-\(sourceThread.id)",
+        guard let action = try? await outboxEngine.enqueue(
+            threadId: "forward-\(threadId)",
             source: .outlook,
             targetLabel: targetLabel,
             body: comment,
@@ -2225,22 +2280,45 @@ public final class WorkspaceController {
                 await MainActor.run {
                     guard let self else { return }
                     self.finishPendingSend(actionId: completed.id)
-                    if !result.delivered { self.failedSendCount += 1 }
-                    self.showToast(ToastPayload(message: result.message, isError: !result.delivered))
+                    if result.delivered {
+                        self.showToast(ToastPayload(message: result.message))
+                    } else {
+                        self.failedSendCount += 1
+                        self.returnComposeDraft(draft)
+                        self.showToast(ToastPayload(message: "Not forwarded: \(result.message). Press C to get it back", isError: true))
+                        NotificationBridge.shared.postNotSent(to: targetLabel, reason: result.message, threadId: threadId)
+                    }
                 }
             }
-        ) {
-            pendingSends.append(.init(
-                actionId: action.id,
-                targetLabel: targetLabel,
-                content: .forward(threadId: sourceThread.id, to: to, comment: comment)
-            ))
-            await saveDraftsNow()
-            showToast(ToastPayload(
-                message: "Forwarding to \(targetLabel) in 5s…",
-                isPendingOutbox: true,
-                undoActionId: action.id
-            ))
+        ) else {
+            showToast(ToastPayload(message: "Couldn't queue the forward", isError: true))
+            return false
+        }
+        pendingSends.append(.init(
+            actionId: action.id,
+            targetLabel: targetLabel,
+            content: .compose(draft)
+        ))
+        await saveDraftsNow()
+        showToast(ToastPayload(
+            message: "Forwarding to \(targetLabel) in 5s…",
+            isPendingOutbox: true,
+            undoActionId: action.id
+        ))
+        return true
+    }
+
+    public func forwardOutlookEmail(sourceThread: ThreadDetail, to: [String], comment: String) async {
+        var draft = ComposeDraft()
+        draft.channel = .outlook
+        let rawSubj = sourceThread.summary.title
+        draft.subject = rawSubj.lowercased().hasPrefix("fwd:") ? rawSubj : "Fwd: \(rawSubj)"
+        draft.to = to.joined(separator: ", ")
+        draft.body = comment
+        draft.forwardSourceThreadId = sourceThread.id
+        draft.forwardMessageId = sourceThread.summary.externalId
+        if !(await forwardOutlookEmail(draft)) {
+            returnComposeDraft(draft)
         }
     }
 
@@ -2594,7 +2672,9 @@ public final class WorkspaceController {
             }
         ) else {
             sendingThreadIds.remove(thread.id)
-            returnReplyText(trimmed, threadId: thread.id, replyAll: replyAll)
+            if clearComposerDraft {
+                returnReplyText(trimmed, threadId: thread.id, replyAll: replyAll)
+            }
             showToast(ToastPayload(message: "Could not enqueue reply", isError: true))
             return nil
         }
@@ -2658,8 +2738,17 @@ public final class WorkspaceController {
         case .outlookMutation(let threadId):
             pendingRemovedThreadIds.remove(threadId)
             applyLocalFilter()
-        case .forward:
-            break
+        case .forward(let threadId, let to, let comment):
+            var draft = ComposeDraft()
+            draft.channel = .outlook
+            draft.to = to.joined(separator: ", ")
+            draft.body = comment
+            draft.forwardSourceThreadId = threadId
+            if let row = allWorkRows.first(where: { $0.id == threadId }) {
+                draft.forwardMessageId = row.externalId
+                draft.subject = row.title.lowercased().hasPrefix("fwd:") ? row.title : "Fwd: \(row.title)"
+            }
+            returnComposeDraft(draft)
         case .newTeamsDM(let email, _, let text):
             var draft = ComposeDraft()
             draft.channel = .teams
@@ -2689,7 +2778,8 @@ public final class WorkspaceController {
         case .outlookMutation:
             showToast(ToastPayload(message: "Cancelled — email kept in Outlook"))
         case .forward:
-            showToast(ToastPayload(message: "Cancelled before forwarding"))
+            openCompose()
+            showToast(ToastPayload(message: "Not forwarded. Your draft to \(send.targetLabel) is back"))
         case .reply:
             showToast(ToastPayload(message: "Not sent. Your message to \(send.targetLabel) is back as a draft"))
         }
@@ -2749,7 +2839,9 @@ public final class WorkspaceController {
     func sendComposeInBackground(_ draft: ComposeDraft, recipient: String) async {
         let signedIn = await waitForSignIn()
         if signedIn {
-            if draft.channel == .teams {
+            if draft.isForward {
+                if await forwardOutlookEmail(draft) { return }
+            } else if draft.channel == .teams {
                 if draft.teamsMode == .newDM {
                     let email = draft.teamsDMRecipient.trimmingCharacters(in: .whitespacesAndNewlines)
                     if await sendNewTeamsDM(recipientEmail: email, recipientName: recipient, text: draft.body) { return }

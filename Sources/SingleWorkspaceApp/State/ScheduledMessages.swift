@@ -11,21 +11,37 @@ struct ScheduledMessage: Codable, Equatable, Identifiable, Sendable {
 
     var text: String {
         switch content {
-        case .reply(_, let text, _): text
-        case .compose(let draft): draft.body
-        case .newTeamsDM(_, _, let text): text
-        case .forward(_, _, let comment): comment
-        case .outlookMutation: ""
+        case .reply(_, let text, _):
+            return text
+        case .compose(let draft):
+            let trimmed = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty && draft.isForward {
+                return draft.subject.isEmpty ? "Forward email" : draft.subject
+            }
+            return draft.body
+        case .newTeamsDM(_, _, let text):
+            return text
+        case .forward(_, _, let comment):
+            let trimmed = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "Forward email" : comment
+        case .outlookMutation:
+            return ""
         }
     }
 
     var threadId: String? {
         switch content {
-        case .reply(let threadId, _, _): threadId
-        case .compose(let draft): (draft.channel == .teams && draft.teamsMode == .existing) ? draft.teamsThreadId : nil
-        case .forward(let threadId, _, _): threadId
-        case .outlookMutation(let threadId): threadId
-        case .newTeamsDM: nil
+        case .reply(let threadId, _, _):
+            return threadId
+        case .compose(let draft):
+            if draft.isForward { return draft.forwardSourceThreadId }
+            return (draft.channel == .teams && draft.teamsMode == .existing) ? draft.teamsThreadId : nil
+        case .forward(let threadId, _, _):
+            return threadId
+        case .outlookMutation(let threadId):
+            return threadId
+        case .newTeamsDM:
+            return nil
         }
     }
 }
@@ -65,9 +81,11 @@ extension WorkspaceController {
             replyDrafter.forget(threadId)
         case .compose:
             let draft = composeDraft
-            guard !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            guard draft.isForward || !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             content = .compose(draft)
-            if draft.channel == .teams {
+            if draft.isForward {
+                recipient = draft.to.split(separator: ",").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? "Recipient"
+            } else if draft.channel == .teams {
                 if draft.teamsMode == .newDM {
                     let email = draft.teamsDMRecipient.trimmingCharacters(in: .whitespacesAndNewlines)
                     recipient = knownContacts.first(where: { $0.email.caseInsensitiveCompare(email) == .orderedSame })?.name ?? email
@@ -105,9 +123,9 @@ extension WorkspaceController {
         case .reply(let threadId, _, _):
             if openThreadId != threadId { jumpToThread(id: threadId) }
             focusReplyComposer()
-        case .compose, .newTeamsDM:
+        case .compose, .newTeamsDM, .forward:
             openCompose()
-        case .forward, .outlookMutation:
+        case .outlookMutation:
             break
         }
     }
@@ -215,7 +233,18 @@ extension WorkspaceController {
             draft.teamsDMRecipient = email
             draft.body = text
             await sendComposeInBackground(draft, recipient: name)
-        case .forward, .outlookMutation:
+        case .forward(let threadId, let to, let comment):
+            var draft = ComposeDraft()
+            draft.channel = .outlook
+            draft.to = to.joined(separator: ", ")
+            draft.body = comment
+            draft.forwardSourceThreadId = threadId
+            if let row = allWorkRows.first(where: { $0.id == threadId }) {
+                draft.forwardMessageId = row.externalId
+                draft.subject = row.title.lowercased().hasPrefix("fwd:") ? row.title : "Fwd: \(row.title)"
+            }
+            await sendComposeInBackground(draft, recipient: message.recipient)
+        case .outlookMutation:
             break
         }
         scheduledMessages.removeAll { $0.id == message.id }
