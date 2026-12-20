@@ -1172,4 +1172,30 @@ struct CoreTests {
         #expect(parsedCmp?.latestSHA == "2222222")
         #expect(parsedCmp?.headlines == ["Second fix", "First fix"])
     }
+
+    @Test("FeedbackClient auto-titles, builds privacy-safe issue payloads, parses gh output & pins relay URLs")
+    func feedbackClientHelpers() {
+        #expect(FeedbackClient.resolvedTitle(explicitTitle: "", body: "Teams scroll jumps on tab switch\nMore details", category: .bug) == "[Bug] Teams scroll jumps on tab switch")
+        #expect(FeedbackClient.resolvedTitle(explicitTitle: "Custom title", body: "Details", category: .idea) == "[Idea] Custom title")
+        #expect(FeedbackClient.resolvedTitle(explicitTitle: "[UX] Keep prefix", body: "Details", category: .uxPolish) == "[UX] Keep prefix")
+
+        let diag = FeedbackDiagnostics(macOSVersion: "26.1.0", appVersion: "0.4.1", arch: "arm64", memoryMB: 48, activeScreen: "Teams")
+        let sub = FeedbackSubmission(category: .uxPolish, title: "", body: "Love the mineral speaker stripes", includeDiagnostics: true, diagnostics: diag)
+        let body = FeedbackClient.buildIssueBody(sub)
+        #expect(body.contains("**Category:** UX Polish"))
+        #expect(body.contains("Copycat 0.4.1 (arm64)"))
+
+        let url = FeedbackClient.buildPreFilledGitHubIssueURL(sub)
+        #expect(url?.host == "github.com")
+        #expect(url?.path == "/Virtualriotc/copycat/issues/new")
+
+        let parsed = FeedbackClient.parseIssueURLAndNumber(from: "https://github.com/Virtualriotc/copycat/issues/42\n")
+        #expect(parsed?.number == 42)
+        #expect(parsed?.url.absoluteString == "https://github.com/Virtualriotc/copycat/issues/42")
+
+        #expect(FeedbackClient.isTrustedRelayURL(URL(string: "https://copycat-feedback.example.workers.dev")!))
+        #expect(FeedbackClient.isTrustedRelayURL(URL(string: "http://127.0.0.1:8787/feedback")!))
+        #expect(!FeedbackClient.isTrustedRelayURL(URL(string: "http://insecure.example.com/feedback")!))
+        #expect(!FeedbackClient.isTrustedRelayURL(URL(string: "file:///etc/passwd")!))
+    }
 }

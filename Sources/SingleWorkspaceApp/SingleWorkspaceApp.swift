@@ -330,9 +330,11 @@ struct SingleWorkspaceApp: App {
                     Task { await controller.checkForUpdates(userInitiated: true) }
                 }
 
-                Button("Report Issue / Feedback…") {
-                    controller.openGitHubFeedback()
+                Button("Send Feedback / Report Issue…") {
+                    guard !controller.isOAuthModalVisible else { return }
+                    controller.openFeedbackModal()
                 }
+                .keyboardShortcut("b", modifiers: [.command, .shift])
             }
         }
 

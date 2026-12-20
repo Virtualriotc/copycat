@@ -73,6 +73,10 @@ final class KeyboardRouter {
                 controller.closeFluidUICustomizer()
                 return true
             }
+            if controller.isFeedbackModalOpen {
+                controller.closeFeedbackModal()
+                return true
+            }
             if controller.handoffSourceThread != nil {
                 controller.closeAgentHandoff()
                 return true
@@ -195,6 +199,10 @@ final class KeyboardRouter {
             controller.openFluidUICustomizer()
             return true
         }
+        if flags == [.command, .shift] && chars == "b" {
+            controller.openFeedbackModal()
+            return true
+        }
         if flags == [.command, .shift] && chars == "f" && !controller.hasAnyModalOpen {
             if controller.destination == .inbox || controller.destination == .outlook {
                 controller.openForwardCompose()
@@ -217,7 +225,8 @@ final class KeyboardRouter {
         if flags == .command && event.keyCode == 36 {
             // Let modal sheets handle their own `.keyboardShortcut(.return, modifiers: .command)`
             if controller.isComposeOpen || controller.handoffSourceThread != nil
-                || controller.isNewAgentModalOpen || controller.isFluidUIModalOpen {
+                || controller.isNewAgentModalOpen || controller.isFluidUIModalOpen
+                || controller.isFeedbackModalOpen {
                 return false
             }
             if controller.hasAnyModalOpen {

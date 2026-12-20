@@ -59,24 +59,24 @@ jobs:
           DMG="release/Copycat-${VERSION}-macos-arm64.dmg"
           SUMS="release/SHA256SUMS.txt"
 
-          NOTES=$(cat <<EOF
-          Native macOS release of **Copycat ${VERSION}** (Apple Silicon, Swift 6.2+, zero Electron, ~7.8 MB bundle, <50 MB idle RAM).
+          cat <<'EOF' > /tmp/release-notes.md
+          Native macOS release of **Copycat __VERSION__** (Apple Silicon, Swift 6.2+, zero Electron, ~7.8 MB bundle, <50 MB idle RAM).
 
           ### Install
-          1. Download **\`Copycat-${VERSION}-macos-arm64.dmg\`** below and drag **Copycat.app** to **Applications**.
+          1. Download **`Copycat-__VERSION__-macos-arm64.dmg`** below and drag **Copycat.app** to **Applications**.
           2. First launch (ad-hoc signed indie release): run once in Terminal:
-             \`\`\`bash
+             ```bash
              xattr -cr /Applications/Copycat.app && open /Applications/Copycat.app
-             \`\`\`
-          3. Future updates arrive automatically via Copycat's built-in **Update & Relaunch** popup (SHA-256 verified against \`SHA256SUMS.txt\`).
+             ```
+          3. Future updates arrive automatically via Copycat's built-in **Update & Relaunch** popup (SHA-256 verified against `SHA256SUMS.txt`).
           EOF
-          )
+          sed -i '' "s/__VERSION__/${VERSION}/g" /tmp/release-notes.md
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ZIP" "$DMG" "$SUMS" --clobber
           else
             gh release create "$TAG" "$ZIP" "$DMG" "$SUMS" \
               --title "Copycat ${TAG}" \
-              --notes "$NOTES" \
+              --notes-file /tmp/release-notes.md \
               --generate-notes
           fi

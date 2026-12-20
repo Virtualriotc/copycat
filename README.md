@@ -107,7 +107,7 @@ open Copycat.app
 To package a distributable drag-and-drop `.dmg` + `.zip` + `SHA256SUMS.txt` under `release/`:
 
 ```bash
-./scripts/package-release.sh 0.4.1
+./scripts/package-release.sh 0.4.2
 ```
 
 ---
@@ -141,6 +141,7 @@ To package a distributable drag-and-drop `.dmg` + `.zip` + `SHA256SUMS.txt` unde
 | `⌘⇧O` | Toggle Agents between **By Project** and **Unified Flow** |
 | `⌘⇧D` | Toggle Light / Dark theme (0ms instant) |
 | `⌘⇧R` | Sync workspace now |
+| `⌘⇧B` | Open in-app **Send Feedback / Report Issue** sheet |
 | `?` / `Esc` | Shortcuts help · Back / close overlay |
 
 ---
@@ -152,7 +153,7 @@ To package a distributable drag-and-drop `.dmg` + `.zip` + `SHA256SUMS.txt` unde
 - **Keychain-Backed Auth:** OAuth 2.1 tokens are stored in macOS Keychain (`0600` fallback if headless) and purged immediately on **Sign out**.
 
 - **One-Click In-App Updates:** Copycat automatically checks GitHub (ETag-cached, 0 MB idle overhead) and shows a calm bottom-right update popup with a changelog and **Update & Relaunch** — fast-forward pulling & rebuilding local clones or downloading SHA-256 verified GitHub Release ZIPs without touching Terminal (also via **Copycat → Check for Updates…**, `⌘K`, or **Settings**).
-- **In-App Bug Reports & Suggestions:** Click **Feedback / Issue** in **Settings** (`⌘,`), `⌘K`, or the **Copycat** menu bar to open a pre-filled GitHub issue template with your macOS version and memory footprint (zero private data).
+- **In-App Feedback Sheet (`⌘⇧B`):** Press `⌘⇧B` (or click **Feedback / Issue** in **Settings**, `⌘K`, or the **Copycat** menu bar) to submit bugs, ideas, or UX notes directly to GitHub Issues — via local `gh` CLI (~1s, no browser), an optional zero-login Cloudflare Worker relay ([`docs/feedback-relay/`](./docs/feedback-relay/)), or a pre-filled GitHub Issue fallback with opt-in safe diagnostics (zero private data).
 
 See [`PRODUCT.md`](./PRODUCT.md), [`DESIGN.md`](./DESIGN.md), and [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full design system and engineering architecture.
 

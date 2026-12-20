@@ -147,6 +147,7 @@ public final class WorkspaceController {
     public let connectorRegistry: ConnectorRegistry
     public let outboxEngine: OutboxEngine
     public let appUpdater: AppUpdater
+    public let feedbackClient: FeedbackClient
 
     // Navigation, Onboarding, Folders & Theme
     public var destination: SidebarDestination = .inbox
@@ -303,11 +304,22 @@ public final class WorkspaceController {
     public var fluidUIVersion: Int = 0
     private var lastFluidConfigModDate: Date? = nil
 
+    public var isFeedbackModalOpen: Bool = false
+    public var feedbackCategory: FeedbackCategory = .bug
+    public var feedbackTitle: String = ""
+    public var feedbackBody: String = ""
+    public var feedbackIncludeDiagnostics: Bool = true
+    public var feedbackRoute: FeedbackDeliveryRoute = .githubWebFallback
+    public var isSubmittingFeedback: Bool = false
+    public var feedbackErrorMessage: String? = nil
+    public var lastSubmittedFeedbackURL: URL? = nil
+    public var lastSubmittedFeedbackLabel: String = ""
+
     public var hasAnyModalOpen: Bool {
         isPaletteOpen || isOAuthModalVisible || quickLabelTargetRow != nil
             || snoozeTargetRow != nil || handoffSourceThread != nil
             || isComposeOpen || isNewAgentModalOpen || isFluidUIModalOpen
-            || showShortcutsOverlay || showOnboarding
+            || isFeedbackModalOpen || showShortcutsOverlay || showOnboarding
             || sendLaterTarget != nil || isScheduledListOpen
     }
 
@@ -461,6 +473,7 @@ public final class WorkspaceController {
         self.connectorRegistry = ConnectorRegistry(database: db)
         self.outboxEngine = OutboxEngine(database: db, graceIntervalSeconds: undoWindowSeconds)
         self.appUpdater = AppUpdater()
+        self.feedbackClient = FeedbackClient()
         if !inMemory {
             if let saved = UserDefaults.standard.string(forKey: Self.themeModeKey).flatMap(ThemeMode.init) {
                 self.themeMode = saved
@@ -612,6 +625,7 @@ public final class WorkspaceController {
         clearEmptyForwardIfNeeded()
         isNewAgentModalOpen = false
         isFluidUIModalOpen = false
+        isFeedbackModalOpen = false
         showShortcutsOverlay = false
         sendLaterTarget = nil
         isScheduledListOpen = false
@@ -4311,31 +4325,144 @@ public final class WorkspaceController {
         }
     }
 
+    // MARK: - In-App Feedback Sheet (`⌘⇧B`)
+
     public func openGitHubFeedback() {
-        let os = ProcessInfo.processInfo.operatingSystemVersionString
-        let ram = String(format: "%.0f MB", memoryFootprintMB > 0 ? memoryFootprintMB : ProcessMemoryProbe.physicalFootprintMB())
-        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0"
-        #if arch(arm64)
-        let arch = "Apple Silicon (arm64)"
-        #elseif arch(x86_64)
-        let arch = "Intel (x86_64)"
-        #else
-        let arch = "native"
-        #endif
-        let body = """
-        **What happened / suggestion:**
+        openFeedbackModal()
+    }
 
+    public func openFeedbackModal() {
+        dismissAllOverlays()
+        feedbackErrorMessage = nil
+        lastSubmittedFeedbackURL = nil
+        lastSubmittedFeedbackLabel = ""
+        withAnimation(DreamMotion.modalEnter) {
+            isFeedbackModalOpen = true
+        }
+    }
 
-        ---
-        Environment: macOS \(os) · Copycat \(appVersion) (\(arch)) · \(ram) footprint
-        """
-        var comps = URLComponents(string: "https://github.com/Virtualriotc/copycat/issues/new")
-        comps?.queryItems = [
-            URLQueryItem(name: "title", value: ""),
-            URLQueryItem(name: "body", value: body)
-        ]
-        if let url = comps?.url {
+    public func closeFeedbackModal() {
+        guard !isSubmittingFeedback else { return }
+        withAnimation(DreamMotion.modalExit) {
+            isFeedbackModalOpen = false
+        }
+    }
+
+    public func configuredFeedbackRelayURL() -> String? {
+        if let env = ProcessInfo.processInfo.environment["COPYCAT_FEEDBACK_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !env.isEmpty {
+            return env
+        }
+        if let plist = Bundle.main.infoDictionary?["CopycatFeedbackRelayURL"] as? String,
+           !plist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return plist
+        }
+        return UserDefaults.standard.string(forKey: "sw.feedback.relayURL")
+    }
+
+    public func configuredFeedbackPrivateRepo() -> String? {
+        if let env = ProcessInfo.processInfo.environment["COPYCAT_FEEDBACK_REPO"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !env.isEmpty {
+            return env
+        }
+        return UserDefaults.standard.string(forKey: "sw.feedback.privateRepo")
+    }
+
+    public func refreshFeedbackRoute() async {
+        guard !inMemoryMode else { return }
+        feedbackRoute = await feedbackClient.detectBestRoute(
+            configuredRelayURL: configuredFeedbackRelayURL(),
+            configuredPrivateRepo: configuredFeedbackPrivateRepo()
+        )
+    }
+
+    public func currentFeedbackDiagnostics() -> FeedbackDiagnostics {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let osStr = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+        let ram = Int(round(memoryFootprintMB > 0 ? memoryFootprintMB : ProcessMemoryProbe.physicalFootprintMB()))
+        let screen: String = {
+            switch destination {
+            case .inbox: return openThreadId != nil ? "All Inbox (Thread)" : "All Inbox"
+            case .teams: return "Teams"
+            case .outlook: return "Outlook"
+            case .agents: return orcaViewMode == .agentChats ? "Agents (By Project)" : "Agents (Unified Flow)"
+            case .connections: return "Connections"
+            case .settings: return "Settings"
+            }
+        }()
+        return FeedbackDiagnostics(
+            macOSVersion: osStr,
+            appVersion: currentAppVersionLabel,
+            arch: AppUpdater.currentArch(),
+            memoryMB: ram,
+            activeScreen: screen
+        )
+    }
+
+    private func buildCurrentFeedbackSubmission() -> FeedbackSubmission {
+        FeedbackSubmission(
+            category: feedbackCategory,
+            title: feedbackTitle,
+            body: feedbackBody,
+            includeDiagnostics: feedbackIncludeDiagnostics,
+            diagnostics: currentFeedbackDiagnostics()
+        )
+    }
+
+    public func openFeedbackInBrowserFallback() {
+        let submission = buildCurrentFeedbackSubmission()
+        if let url = FeedbackClient.buildPreFilledGitHubIssueURL(submission) {
             NSWorkspace.shared.open(url)
+            feedbackErrorMessage = nil
+            closeFeedbackModal()
+            showToast(ToastPayload(message: "Opened pre-filled GitHub Issue in browser"))
+        }
+    }
+
+    public func submitFeedback() async {
+        guard !isSubmittingFeedback else { return }
+        let submission = buildCurrentFeedbackSubmission()
+        let trimmedBody = submission.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = submission.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBody.isEmpty || !trimmedTitle.isEmpty else {
+            feedbackErrorMessage = "Write a short note before sending feedback."
+            return
+        }
+
+        isSubmittingFeedback = true
+        feedbackErrorMessage = nil
+        let route = await feedbackClient.detectBestRoute(
+            configuredRelayURL: configuredFeedbackRelayURL(),
+            configuredPrivateRepo: configuredFeedbackPrivateRepo()
+        )
+        feedbackRoute = route
+        let result = await feedbackClient.submit(submission, route: route)
+        isSubmittingFeedback = false
+
+        switch result {
+        case .submittedDirectly(let issueURL, let issueNumber, let isPrivate):
+            feedbackTitle = ""
+            feedbackBody = ""
+            let label = issueNumber.map { isPrivate ? "Sent privately (#\($0))" : "Filed Issue #\($0) ↗" }
+                ?? (isPrivate ? "Feedback received privately" : "Feedback submitted ↗")
+            lastSubmittedFeedbackURL = isPrivate ? nil : issueURL
+            lastSubmittedFeedbackLabel = label
+            showToast(ToastPayload(
+                message: isPrivate
+                    ? "Feedback sent privately to Copycat maintainers — thank you!"
+                    : (issueNumber.map { "Filed public GitHub Issue #\($0)" } ?? "Filed public GitHub Issue")
+            ))
+            closeFeedbackModal()
+
+        case .openedInBrowser(let url):
+            NSWorkspace.shared.open(url)
+            feedbackTitle = ""
+            feedbackBody = ""
+            closeFeedbackModal()
+            showToast(ToastPayload(message: "Opened pre-filled GitHub Issue in browser"))
+
+        case .failed(let message):
+            feedbackErrorMessage = message
         }
     }
 

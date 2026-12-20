@@ -399,6 +399,23 @@ enum SnapshotVerifier {
             controller.themeMode = .light
             window.appearance = NSAppearance(named: .aqua)
 
+            // 37 & 38. Native In-App Feedback Sheet (Light & Dark)
+            controller.selectInboxRoot()
+            controller.feedbackCategory = .idea
+            controller.feedbackTitle = "Faster Teams channel sync"
+            controller.feedbackBody = "Would love incremental channel sync so switching workspaces feels instant."
+            controller.feedbackRoute = .relay(URL(string: "https://feedback.copycat.example.workers.dev")!)
+            controller.isFeedbackModalOpen = true
+            await capture("37-feedback-modal-light.png")
+            controller.themeMode = .dark
+            window.appearance = NSAppearance(named: .darkAqua)
+            await capture("38-feedback-modal-dark.png")
+            controller.isFeedbackModalOpen = false
+            controller.feedbackTitle = ""
+            controller.feedbackBody = ""
+            controller.themeMode = .light
+            window.appearance = NSAppearance(named: .aqua)
+
             await populateBreakUIFixture(controller: controller)
             controller.destination = .inbox
             controller.activeBucket = .needsYou

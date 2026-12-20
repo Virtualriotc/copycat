@@ -134,6 +134,11 @@ struct RootShellView: View {
                     .transition(modalTransition)
             }
 
+            if controller.isFeedbackModalOpen {
+                FeedbackOverlay(controller: controller)
+                    .transition(modalTransition)
+            }
+
             if controller.showShortcutsOverlay {
                 ShortcutsHelpOverlay(controller: controller)
                     .transition(modalTransition)
