@@ -329,13 +329,14 @@ public actor LocalDatabase {
     public func upsertThreads(
         _ details: [ThreadDetail],
         preserveUserBucket: Bool = true,
-        pruneSource: SourceKind? = nil
+        pruneSource: SourceKind? = nil,
+        preservedIds: Set<String> = []
     ) throws {
         guard let db else { return }
         try Self.execRaw(db: db, sql: "BEGIN IMMEDIATE;")
         do {
             let existingStates = preserveUserBucket ? fetchExistingBuckets(db: db) : [:]
-            var incomingIds = Set<String>()
+            var incomingIds = preservedIds
 
             for detail in details {
                 incomingIds.insert(detail.id)
@@ -411,7 +412,8 @@ public actor LocalDatabase {
                     db: db,
                     detail: effective,
                     preserveHydratedMailBody: isUnchangedTimestamp && effective.summary.source == .outlook,
-                    preserveLocalUserReplies: effective.summary.source == .teams || effective.summary.source == .outlook
+                    preserveLocalUserReplies: effective.summary.source == .teams || effective.summary.source == .outlook,
+                    preserveRicherTeamsHistory: isUnchangedTimestamp && effective.summary.source == .teams
                 )
             }
 
@@ -443,7 +445,8 @@ public actor LocalDatabase {
         db: OpaquePointer,
         detail: ThreadDetail,
         preserveHydratedMailBody: Bool = false,
-        preserveLocalUserReplies: Bool = false
+        preserveLocalUserReplies: Bool = false,
+        preserveRicherTeamsHistory: Bool = false
     ) throws {
         let s = detail.summary
         // Use ON CONFLICT DO UPDATE (never INSERT OR REPLACE) so SQLite foreign_keys ON DELETE CASCADE
@@ -574,14 +577,26 @@ public actor LocalDatabase {
         }
 
         if !preserveHydratedMailBody {
-            let localReplies: [MessageItem]
-            if preserveLocalUserReplies {
-                let existingMsgs = (try? fetchMessages(db: db, threadId: s.id)) ?? []
-                localReplies = Self.unmatchedLocalUserReplies(existing: existingMsgs, incoming: detail.messages)
+            let existingMsgs = (preserveLocalUserReplies || preserveRicherTeamsHistory)
+                ? ((try? fetchMessages(db: db, threadId: s.id)) ?? [])
+                : []
+            // Preserve older hydrated scrollback messages strictly older than the fetched window
+            // while always applying edits, deletions within the window, and sub-second replies!
+            let incomingIds = Set(detail.messages.map(\.id))
+            let minIncomingTs = detail.messages.map(\.timestamp).min()
+            let olderPrefix: [MessageItem]
+            if preserveRicherTeamsHistory, let minIncomingTs {
+                olderPrefix = existingMsgs.filter { !incomingIds.contains($0.id) && $0.timestamp < minIncomingTs }
             } else {
-                localReplies = []
+                olderPrefix = []
             }
+            let localReplies = preserveLocalUserReplies
+                ? Self.unmatchedLocalUserReplies(existing: existingMsgs, incoming: detail.messages)
+                : []
             try deleteByThread(db: db, table: "messages", threadId: s.id)
+            for msg in olderPrefix {
+                try insertMessage(db: db, msg: msg)
+            }
             for msg in detail.messages {
                 try insertMessage(db: db, msg: msg)
             }

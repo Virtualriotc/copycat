@@ -1220,4 +1220,233 @@ struct CoreTests {
         #expect(privateRoute.submitButtonLabel == "Send Privately")
         #expect(!FeedbackDeliveryRoute.githubWebFallback.isPrivate)
     }
+
+    @Test("Compact MCP Outlook payloads populate preview and quote-aware flat To/CC recipients without extra get_mail RPCs")
+    func compactMCPOutlookPayloadParsing() {
+        let compactMail: [String: Any] = [
+            "id": "m365-id:compact-1",
+            "subject": "Q1 Architecture Review",
+            "from": "Elena Vance <elena@acme.example.com>",
+            "to": "\"Rivera, Alex\" <alex@acme.example.com>, \"Patel, Sam\" <sam@acme.example.com>",
+            "cc": "\"Lee, Jordan\" <jordan@acme.example.com>",
+            "receivedDateTime": "2026-12-20T05:25:54Z",
+            "isRead": false,
+            "hasAttachments": true,
+            "preview": "Can we align on the rollout milestones before Thursday?"
+        ]
+        let detail = M365MCPClient.buildOutlookThread(rawMail: compactMail, myEmail: "alex@acme.example.com")
+        #expect(detail != nil)
+        #expect(detail?.summary.preview == "Can we align on the rollout milestones before Thursday?")
+        #expect(detail?.summary.toRecipientsSummary == "Rivera, Alex, Patel, Sam")
+        #expect(detail?.summary.ccRecipientsSummary == "Lee, Jordan")
+        #expect(detail?.summary.hasAttachments == true)
+        #expect(detail?.summary.bucket == .needsYou)
+    }
+
+    @Test("Incremental Teams chat sync planner skips unchanged cold chats while catching jumps, reads, renames, previews, active, dirty, and rolling staleness")
+    func incrementalTeamsChatSyncPlanner() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let lastSync = now.addingTimeInterval(-60)
+
+        func makeMeta(
+            id: String,
+            title: String? = nil,
+            memberCount: Int = 2,
+            updated: Date? = now.addingTimeInterval(-86_400),
+            read: Date? = now.addingTimeInterval(-3600),
+            previewId: String? = nil,
+            previewDate: Date? = nil
+        ) -> M365MCPClient.TeamsChatMeta {
+            M365MCPClient.TeamsChatMeta(
+                chatId: id,
+                chatType: "oneOnOne",
+                topic: nil,
+                displayTitle: title ?? id,
+                memberCount: memberCount,
+                hasOtherMembers: true,
+                otherMemberEmails: ["\(id)@acme.example.com"],
+                lastReadDate: read,
+                lastUpdatedDate: updated,
+                lastMessagePreviewId: previewId,
+                lastMessagePreviewDate: previewDate
+            )
+        }
+
+        func makeEntry(
+            meta: M365MCPClient.TeamsChatMeta,
+            rank: Int,
+            msgAt: Date,
+            fetchedAt: Date
+        ) -> M365MCPClient.CachedTeamsChatEntry {
+            M365MCPClient.CachedTeamsChatEntry(
+                chatId: meta.chatId,
+                threadId: "teams-live-\(meta.chatId)",
+                lastMessageAt: msgAt,
+                displayTitle: meta.displayTitle,
+                memberCount: meta.memberCount,
+                lastRank: rank,
+                lastUpdatedDate: meta.lastUpdatedDate,
+                lastReadDate: meta.lastReadDate,
+                lastPreviewId: meta.lastMessagePreviewId,
+                lastPreviewDate: meta.lastMessagePreviewDate,
+                fetchedAt: fetchedAt
+            )
+        }
+
+        let metas = (0..<6).map { idx in makeMeta(id: "c\(idx)") }
+        var cache: [String: M365MCPClient.CachedTeamsChatEntry] = [:]
+        for (idx, m) in metas.enumerated() {
+            let msgAt = now.addingTimeInterval(Double(-300 - idx * 3600))
+            cache[m.chatId] = makeEntry(meta: m, rank: idx, msgAt: msgAt, fetchedAt: lastSync)
+        }
+
+        // 1. Cold start -> refreshes all
+        let cold = M365MCPClient.selectTeamsChatsToRefresh(orderedMetas: metas, cache: [:], lastSyncAt: nil, now: now)
+        #expect(cold == Set(metas.map(\.chatId)))
+
+        // 2. Quiet 60s poll -> refreshes ONLY index 0 (c1..c5 skipped!)
+        let quiet = M365MCPClient.selectTeamsChatsToRefresh(orderedMetas: metas, cache: cache, lastSyncAt: lastSync, now: now)
+        #expect(quiet == ["c0"])
+
+        // 3. Rank jump: c4 gets a new message and Graph moves it from index 4 -> index 0.
+        let jumpedMetas = [metas[4], metas[0], metas[1], metas[2], metas[3], metas[5]]
+        let jumped = M365MCPClient.selectTeamsChatsToRefresh(orderedMetas: jumpedMetas, cache: cache, lastSyncAt: lastSync, now: now)
+        #expect(jumped == ["c4", "c0"])
+
+        // 4. Read in Teams desktop/phone: c3's viewpoint lastReadDate advances -> c3 refreshed immediately
+        var readMetas = metas
+        readMetas[3] = makeMeta(id: "c3", read: now.addingTimeInterval(-10))
+        let readChanged = M365MCPClient.selectTeamsChatsToRefresh(orderedMetas: readMetas, cache: cache, lastSyncAt: lastSync, now: now)
+        #expect(readChanged == ["c0", "c3"])
+
+        // 5. Topic rename or member count change on c2 -> immediately refreshed
+        var renamedMetas = metas
+        renamedMetas[2] = makeMeta(id: "c2", title: "Renamed Squad", memberCount: 4)
+        let renamed = M365MCPClient.selectTeamsChatsToRefresh(orderedMetas: renamedMetas, cache: cache, lastSyncAt: lastSync, now: now)
+        #expect(renamed == ["c0", "c2"])
+
+        // 6. Missing lastUpdatedDateTime (nil on both sides) must NOT defeat caching!
+        let nilDateMetas = (0..<4).map { idx in makeMeta(id: "n\(idx)", updated: nil) }
+        var nilDateCache: [String: M365MCPClient.CachedTeamsChatEntry] = [:]
+        for (idx, m) in nilDateMetas.enumerated() {
+            nilDateCache[m.chatId] = makeEntry(meta: m, rank: idx, msgAt: now.addingTimeInterval(Double(-300 - idx * 3600)), fetchedAt: lastSync)
+        }
+        let nilDateQuiet = M365MCPClient.selectTeamsChatsToRefresh(orderedMetas: nilDateMetas, cache: nilDateCache, lastSyncAt: lastSync, now: now)
+        #expect(nilDateQuiet == ["n0"])
+
+        // 7. Dirty after sending + active open chat -> both refreshed immediately
+        let activeDirty = M365MCPClient.selectTeamsChatsToRefresh(
+            orderedMetas: metas,
+            cache: cache,
+            lastSyncAt: lastSync,
+            now: now,
+            dirtyChatIds: ["c5"],
+            activeChatId: "c2"
+        )
+        #expect(activeDirty == ["c0", "c2", "c5"])
+
+        // 8. Rolling staleness cap: all chats fetched >180s ago -> picks at most 2 oldest stale chats (plus c0)
+        var staleCache: [String: M365MCPClient.CachedTeamsChatEntry] = [:]
+        for (idx, m) in metas.enumerated() {
+            staleCache[m.chatId] = makeEntry(
+                meta: m,
+                rank: idx,
+                msgAt: now.addingTimeInterval(Double(-7200 - idx * 3600)),
+                fetchedAt: now.addingTimeInterval(Double(-200 - idx * 30))
+            )
+        }
+        let rolled = M365MCPClient.selectTeamsChatsToRefresh(orderedMetas: metas, cache: staleCache, lastSyncAt: lastSync, now: now)
+        #expect(rolled == ["c0", "c5", "c4"])
+
+        // 9. Exact lastMessagePreview support (including sub-second changes!)
+        let previewMetas = (0..<3).map { idx in
+            makeMeta(id: "p\(idx)", previewId: "msg-\(idx)", previewDate: now.addingTimeInterval(-600))
+        }
+        var previewCache: [String: M365MCPClient.CachedTeamsChatEntry] = [:]
+        for (idx, m) in previewMetas.enumerated() {
+            previewCache[m.chatId] = makeEntry(meta: m, rank: idx, msgAt: now.addingTimeInterval(-600), fetchedAt: lastSync)
+        }
+        let previewQuiet = M365MCPClient.selectTeamsChatsToRefresh(orderedMetas: previewMetas, cache: previewCache, lastSyncAt: lastSync, now: now)
+        #expect(previewQuiet.isEmpty)
+        var previewSubSec = previewMetas
+        previewSubSec[1] = makeMeta(id: "p1", previewId: "msg-1", previewDate: now.addingTimeInterval(-599.7))
+        let previewHit = M365MCPClient.selectTeamsChatsToRefresh(orderedMetas: previewSubSec, cache: previewCache, lastSyncAt: lastSync, now: now)
+        #expect(previewHit == ["p1"])
+
+        // 10. Manual Cmd+Shift+R forceFull -> refreshes everything
+        let forced = M365MCPClient.selectTeamsChatsToRefresh(orderedMetas: metas, cache: cache, lastSyncAt: lastSync, now: now, forceFull: true)
+        #expect(forced == Set(metas.map(\.chatId)))
+
+        // 11. SQLite preservedIds + richer Teams history protection never erases hydrated colleague messages
+        let db = try LocalDatabase(path: ":memory:")
+        let richMsgs = (0..<15).map { i in
+            MessageItem(
+                id: "teams-msg-\(i)",
+                threadId: "teams-live-c1",
+                authorName: "Colleague",
+                isFromUser: false,
+                body: "Message #\(i)",
+                timestamp: now.addingTimeInterval(Double(-1000 + i * 10))
+            )
+        }
+        let richDetail = ThreadDetail(
+            summary: InboxRowSummary(
+                id: "teams-live-c1",
+                source: .teams,
+                scope: .work,
+                bucket: .needsYou,
+                replyState: .needsYourReply,
+                priority: .high,
+                isUnread: true,
+                senderName: "Colleague",
+                title: "Message #14",
+                preview: "Message #14",
+                updatedAt: richMsgs.last!.timestamp,
+                externalId: "c1"
+            ),
+            whereLabel: "Direct chat on Microsoft Teams",
+            messages: richMsgs
+        )
+        try await db.upsertThreads([richDetail], preserveUserBucket: false, pruneSource: nil)
+        // Incremental sync skips c1 (puts it in preservedIds) -> c1 is NOT pruned AND keeps all 15 hydrated messages!
+        try await db.upsertThreads([], preserveUserBucket: true, pruneSource: .teams, preservedIds: ["teams-live-c1"])
+        let afterPreserved = try await db.fetchThreadDetail(id: "teams-live-c1")
+        #expect(afterPreserved?.messages.count == 15)
+        // Even if a smaller 10-message full sync arrives for the same timestamp with an edit,
+        // SQLite preserves the 5 older scrollback messages AND applies the edit to #14!
+        var editedWindow = Array(richMsgs.suffix(10))
+        let lastOrig = editedWindow.removeLast()
+        editedWindow.append(MessageItem(
+            id: lastOrig.id,
+            threadId: lastOrig.threadId,
+            authorName: lastOrig.authorName,
+            isFromUser: lastOrig.isFromUser,
+            body: "Message #14 (edited)",
+            timestamp: lastOrig.timestamp
+        ))
+        let smallerDetail = ThreadDetail(
+            summary: richDetail.summary,
+            whereLabel: richDetail.whereLabel,
+            messages: editedWindow
+        )
+        try await db.upsertThreads([smallerDetail], preserveUserBucket: true, pruneSource: .teams)
+        let afterSmaller = try await db.fetchThreadDetail(id: "teams-live-c1")
+        #expect(afterSmaller?.messages.count == 15)
+        #expect(afterSmaller?.messages.last?.body == "Message #14 (edited)")
+
+        // 12. extractChatMeta parses optional lastMessagePreview & nil lastUpdatedDateTime cleanly
+        let rawChat: [String: Any] = [
+            "id": "19:abc@thread.v2",
+            "chatType": "group",
+            "topic": "Sync Test",
+            "lastMessagePreview": [
+                "id": "1797745859768",
+                "createdDateTime": "2026-12-20T05:50:59.768Z"
+            ]
+        ]
+        let extracted = M365MCPClient.extractChatMeta(chat: rawChat, myUserId: "u1", myEmail: "me@acme.example.com")
+        #expect(extracted.lastUpdatedDate == nil)
+        #expect(extracted.lastMessagePreviewId == "1797745859768")
+        #expect(extracted.lastMessagePreviewDate != nil)
+    }
 }

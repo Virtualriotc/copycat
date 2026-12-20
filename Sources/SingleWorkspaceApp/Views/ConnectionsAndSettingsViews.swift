@@ -65,7 +65,7 @@ struct ConnectionsView: View {
 
                                 if controller.m365Auth.signedIn {
                                     Button("Sync") {
-                                        Task { await controller.syncM365(silent: false) }
+                                        Task { await controller.syncM365(silent: false, forceFull: true) }
                                     }
                                     .font(DreamFont.sans(12, weight: .medium))
                                     .foregroundStyle(p.text)

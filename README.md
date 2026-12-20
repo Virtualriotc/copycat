@@ -107,7 +107,7 @@ open Copycat.app
 To package a distributable drag-and-drop `.dmg` + `.zip` + `SHA256SUMS.txt` under `release/`:
 
 ```bash
-./scripts/package-release.sh 0.4.3
+./scripts/package-release.sh 0.4.4
 ```
 
 ---
