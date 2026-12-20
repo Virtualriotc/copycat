@@ -2201,7 +2201,7 @@ public actor M365MCPClient {
                 params: [
                     "protocolVersion": "2025-06-18",
                     "capabilities": [:],
-                    "clientInfo": ["name": "Copycat", "version": "0.4.0"]
+                    "clientInfo": ["name": "Copycat", "version": "0.4.1"]
                 ],
                 allowTransientRetry: true
             )
@@ -2303,7 +2303,7 @@ public actor M365MCPClient {
                     params: [
                         "protocolVersion": "2025-06-18",
                         "capabilities": [:],
-                        "clientInfo": ["name": "Copycat", "version": "0.4.0"]
+                        "clientInfo": ["name": "Copycat", "version": "0.4.1"]
                     ],
                     retriedAuth: true,
                     allowTransientRetry: true
@@ -2333,7 +2333,7 @@ public actor M365MCPClient {
                     params: [
                         "protocolVersion": "2025-06-18",
                         "capabilities": [:],
-                        "clientInfo": ["name": "Copycat", "version": "0.4.0"]
+                        "clientInfo": ["name": "Copycat", "version": "0.4.1"]
                     ],
                     retriedAuth: retriedAuth,
                     retriedSession: true,

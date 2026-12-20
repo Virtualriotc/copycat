@@ -70,7 +70,16 @@ Switching between coding agent terminals, Microsoft Teams chats/channels, and Ou
 
 ## Install & First-Run Onboarding
 
-### Build From Source (No Xcode IDE Required)
+### Option 1: Download Prebuilt Release (Fastest — No Xcode Required)
+
+1. Download **`Copycat-*-macos-arm64.dmg`** from [**GitHub Releases**](https://github.com/Virtualriotc/copycat/releases/latest) and drag **Copycat.app** into **Applications**.
+2. First launch (ad-hoc signed indie release): clear the browser quarantine attribute once in Terminal:
+   ```bash
+   xattr -cr /Applications/Copycat.app && open /Applications/Copycat.app
+   ```
+3. After that, Copycat checks GitHub Releases automatically and updates in **1 click (`Update & Relaunch`)** with SHA-256 checksum verification — no Terminal or `git pull` needed.
+
+### Option 2: Build From Source (No Xcode IDE Required)
 
 Requires **macOS 15+** (Apple Silicon or Intel) and **Swift 6.2+** (Command Line Tools for Xcode 26 or Xcode 26 via `xcode-select --install`).
 
@@ -98,7 +107,7 @@ open Copycat.app
 To package a distributable drag-and-drop `.dmg` + `.zip` + `SHA256SUMS.txt` under `release/`:
 
 ```bash
-./scripts/package-release.sh 0.4.0
+./scripts/package-release.sh 0.4.1
 ```
 
 ---
