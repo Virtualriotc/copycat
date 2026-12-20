@@ -490,7 +490,10 @@ struct CoreTests {
                 await box.set(action.status)
             }
         )
-        try await Task.sleep(nanoseconds: 140_000_000)
+        for _ in 0..<40 {
+            if await box.get() != nil { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
         #expect(await box.get() == .failed)
         // Late Undo after dispatch starts MUST return false and pendingTasks MUST be drained (zero leak)
         #expect(await fastOutbox.cancel(actionId: failedAction.id) == false)
