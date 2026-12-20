@@ -146,6 +146,7 @@ public final class WorkspaceController {
     public let m365MCP: M365MCPClient
     public let connectorRegistry: ConnectorRegistry
     public let outboxEngine: OutboxEngine
+    public let appUpdater: AppUpdater
 
     // Navigation, Onboarding, Folders & Theme
     public var destination: SidebarDestination = .inbox
@@ -274,6 +275,29 @@ public final class WorkspaceController {
                 }
             }
         }
+    }
+    public var autoCheckUpdatesEnabled: Bool = UserDefaults.standard.object(forKey: "sw.updater.autoCheck") as? Bool ?? true {
+        didSet {
+            if !inMemoryMode { UserDefaults.standard.set(autoCheckUpdatesEnabled, forKey: "sw.updater.autoCheck") }
+        }
+    }
+    public var availableUpdate: AppUpdateInfo? = nil
+    public var isUpdatePopupVisible: Bool = false
+    public var isCheckingForUpdates: Bool = false
+    public var updateProgress: AppUpdateProgress? = nil
+    public var updateErrorMessage: String? = nil
+    @ObservationIgnored var pendingRelaunchAppURL: URL? = nil
+    @ObservationIgnored private var lastUpdateCheckAt: Date? = nil
+    @ObservationIgnored private var updateCheckTask: Task<Void, Never>? = nil
+    private static let skippedUpdateKey = "sw.updater.skippedUpdateId"
+    private static let savedRepoPathKey = "sw.updater.localRepoPath"
+
+    public var currentAppVersionLabel: String {
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0"
+        if let sha = Bundle.main.infoDictionary?["CopycatBuildCommit"] as? String, sha.count >= 7 {
+            return "\(ver) · \(sha.prefix(7))"
+        }
+        return ver
     }
     public var fluidUI: FluidUIConfig = .default
     public var fluidUIVersion: Int = 0
@@ -436,6 +460,7 @@ public final class WorkspaceController {
         self.m365MCP = M365MCPClient(autoDiscoverLocalMCP: !inMemory)
         self.connectorRegistry = ConnectorRegistry(database: db)
         self.outboxEngine = OutboxEngine(database: db, graceIntervalSeconds: undoWindowSeconds)
+        self.appUpdater = AppUpdater()
         if !inMemory {
             if let saved = UserDefaults.standard.string(forKey: Self.themeModeKey).flatMap(ThemeMode.init) {
                 self.themeMode = saved
@@ -456,6 +481,9 @@ public final class WorkspaceController {
             loadInitialFluidUIConfig()
             try? await database.purgeLegacyDemoData()
             NotificationBridge.shared.configureIfBundled()
+            if let detectedRepo = AppUpdater.detectLocalGitRepo(bundleURL: Bundle.main.bundleURL, savedRepoPath: nil) {
+                UserDefaults.standard.set(detectedRepo, forKey: Self.savedRepoPathKey)
+            }
         }
         await restoreDraftsFromDisk()
         discoveredMCPServers = await m365MCP.discoveredLocalServers()
@@ -517,6 +545,15 @@ public final class WorkspaceController {
                 self.showOnboarding = true
             }
         }
+
+        if !inMemoryMode && autoCheckUpdatesEnabled {
+            updateCheckTask?.cancel()
+            updateCheckTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                await self.checkForUpdates(userInitiated: false)
+            }
+        }
     }
 
     public func completeOnboarding() {
@@ -550,6 +587,7 @@ public final class WorkspaceController {
         toastDismissTask?.cancel()
         hudDismissTask?.cancel()
         draftSaveTask?.cancel()
+        updateCheckTask?.cancel()
         stopScheduledMessageTimers()
         catchUp.stop()
         if let occlusionObserver {
@@ -4054,6 +4092,12 @@ public final class WorkspaceController {
                     await self.syncM365(silent: true)
                     await self.bringBackUnansweredChats()
                 }
+                if !occluded && !lowPower && self.autoCheckUpdatesEnabled {
+                    let elapsed = Date().timeIntervalSince(self.lastUpdateCheckAt ?? .distantPast)
+                    if elapsed >= 4 * 3600 {
+                        await self.checkForUpdates(userInitiated: false)
+                    }
+                }
             }
         }
     }
@@ -4154,6 +4198,116 @@ public final class WorkspaceController {
                     self.startLiveTerminalPolling(threadId: thread.id, handle: handle)
                 }
             }
+        }
+    }
+
+    // MARK: - In-App GitHub Auto-Updater
+
+    public func checkForUpdates(userInitiated: Bool) async {
+        guard !inMemoryMode else { return }
+        guard !isCheckingForUpdates, updateProgress == nil else { return }
+        isCheckingForUpdates = true
+        updateErrorMessage = nil
+        lastUpdateCheckAt = Date()
+        defer { isCheckingForUpdates = false }
+
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0"
+        let commit = Bundle.main.infoDictionary?["CopycatBuildCommit"] as? String
+        let savedRepo = UserDefaults.standard.string(forKey: Self.savedRepoPathKey)
+        let skippedId = UserDefaults.standard.string(forKey: Self.skippedUpdateKey)
+
+        let result = await appUpdater.checkForUpdates(
+            currentVersion: version,
+            currentCommit: commit,
+            bundleURL: Bundle.main.bundleURL,
+            savedRepoPath: savedRepo,
+            skippedId: skippedId,
+            force: userInitiated
+        )
+
+        switch result {
+        case .available(let info):
+            availableUpdate = info
+            withAnimation(DreamMotion.modalEnter) {
+                isUpdatePopupVisible = true
+            }
+        case .upToDate(let label):
+            availableUpdate = nil
+            isUpdatePopupVisible = false
+            if userInitiated {
+                showToast(ToastPayload(message: "Copycat is up to date (\(label))"))
+            }
+        case .skipped:
+            break
+        case .failed(let message):
+            if userInitiated {
+                showToast(ToastPayload(message: message, isError: true))
+            }
+        }
+    }
+
+    public func reopenUpdatePopup() {
+        guard availableUpdate != nil else {
+            Task { await checkForUpdates(userInitiated: true) }
+            return
+        }
+        updateErrorMessage = nil
+        withAnimation(DreamMotion.modalEnter) {
+            isUpdatePopupVisible = true
+        }
+    }
+
+    public func dismissUpdatePopupForLater() {
+        guard updateProgress == nil || updateProgress == .checking else { return }
+        withAnimation(DreamMotion.modalExit) {
+            isUpdatePopupVisible = false
+        }
+    }
+
+    public func skipAvailableUpdate() {
+        guard let update = availableUpdate else { return }
+        if !inMemoryMode {
+            UserDefaults.standard.set(update.id, forKey: Self.skippedUpdateKey)
+        }
+        withAnimation(DreamMotion.modalExit) {
+            isUpdatePopupVisible = false
+            availableUpdate = nil
+        }
+        showToast(ToastPayload(message: "Skipped update · you'll be notified on the next release"))
+    }
+
+    public func installAvailableUpdate() async {
+        guard let update = availableUpdate, updateProgress == nil else { return }
+        updateErrorMessage = nil
+        switch update.strategy {
+        case .localGitRebuild:
+            updateProgress = .pulling
+        case .releaseZip:
+            updateProgress = .downloading
+        case .openBrowser(let url):
+            if let safe = SafeURL.httpURL(from: url.absoluteString) {
+                NSWorkspace.shared.open(safe)
+            }
+            dismissUpdatePopupForLater()
+            return
+        }
+
+        let outcome = await appUpdater.installUpdate(update, currentBundleURL: Bundle.main.bundleURL) { progress in
+            await MainActor.run { [weak self] in
+                self?.updateProgress = progress
+            }
+        }
+
+        switch outcome {
+        case .success(let targetAppURL):
+            pendingRelaunchAppURL = targetAppURL
+            updateProgress = .relaunching
+            NSApp.terminate(nil)
+        case .failure(let error):
+            updateProgress = nil
+            let message = error.localizedDescription
+            updateErrorMessage = message
+            showToast(ToastPayload(message: message, isError: true))
         }
     }
 

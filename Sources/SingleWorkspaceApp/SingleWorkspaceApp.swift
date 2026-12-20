@@ -24,6 +24,12 @@ final class CopycatAppDelegate: NSObject, NSApplicationDelegate {
                 ask: Self.askAboutUnsentMessages
             )
             isPreparingToQuit = false
+            if !canQuit {
+                controller.pendingRelaunchAppURL = nil
+                if controller.updateProgress == .relaunching {
+                    controller.updateProgress = nil
+                }
+            }
             sender.reply(toApplicationShouldTerminate: canQuit)
             if !canQuit { showMainWindow() }
         }
@@ -94,6 +100,9 @@ final class CopycatAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let relaunchURL = Self.controller?.pendingRelaunchAppURL {
+            try? AppUpdater.scheduleDetachedRelaunch(of: relaunchURL)
+        }
         Self.onAppTerminateHandler?()
     }
 }
@@ -314,6 +323,11 @@ struct SingleWorkspaceApp: App {
                 Button("Open Setup Guide…") {
                     guard !controller.isOAuthModalVisible else { return }
                     controller.reopenOnboarding()
+                }
+
+                Button("Check for Updates…") {
+                    guard !controller.isOAuthModalVisible else { return }
+                    Task { await controller.checkForUpdates(userInitiated: true) }
                 }
 
                 Button("Report Issue / Feedback…") {

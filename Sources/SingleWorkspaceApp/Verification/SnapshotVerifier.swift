@@ -374,6 +374,31 @@ enum SnapshotVerifier {
             controller.themeMode = .light
             window.appearance = NSAppearance(named: .aqua)
 
+            // 35 & 36. Floating In-App GitHub Update Popup (Light & Dark)
+            controller.selectInboxRoot()
+            controller.availableUpdate = AppUpdateInfo(
+                id: "v0.4.1",
+                badgeLabel: "3 new updates · 07f9c35",
+                title: "Update available on main",
+                subtitle: "Pulls origin/main (fast-forward), rebuilds Copycat.app, and relaunches.",
+                headlines: [
+                    "Subtle Teams group-chat speaker grouping & mineral tints",
+                    "FTS5 Boolean search quoting & full-body re-indexing",
+                    "Adaptive Orca polling & MCP 404/429 auto-recovery"
+                ],
+                strategy: .localGitRebuild(repoPath: "/tmp/copycat-demo"),
+                htmlURL: AppUpdater.repoWebURL
+            )
+            controller.isUpdatePopupVisible = true
+            await capture("35-update-popup-light.png")
+            controller.themeMode = .dark
+            window.appearance = NSAppearance(named: .darkAqua)
+            await capture("36-update-popup-dark.png")
+            controller.isUpdatePopupVisible = false
+            controller.availableUpdate = nil
+            controller.themeMode = .light
+            window.appearance = NSAppearance(named: .aqua)
+
             await populateBreakUIFixture(controller: controller)
             controller.destination = .inbox
             controller.activeBucket = .needsYou

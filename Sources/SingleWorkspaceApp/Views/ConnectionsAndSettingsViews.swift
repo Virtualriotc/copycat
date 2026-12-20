@@ -728,6 +728,88 @@ struct SettingsView: View {
                         }
                     }
 
+                    // Updates (Zero-bloat GitHub auto-updater)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("UPDATES")
+                            .font(DreamFont.mono(10, weight: .medium))
+                            .tracking(0.8)
+                            .foregroundStyle(p.faint)
+
+                        VStack(spacing: 0) {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text("Copycat \(controller.currentAppVersionLabel)")
+                                            .font(DreamFont.sans(13.5, weight: .medium))
+                                            .foregroundStyle(p.text)
+                                        if let update = controller.availableUpdate {
+                                            Text(update.badgeLabel)
+                                                .font(DreamFont.mono(10, weight: .medium))
+                                                .foregroundStyle(p.accentText)
+                                                .padding(.horizontal, 6)
+                                                .frame(height: 18)
+                                                .background(p.accentSoft)
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+                                    Text(controller.availableUpdate != nil
+                                         ? "New update ready — click Update & Relaunch to pull, rebuild, and restart cleanly."
+                                         : "Checks GitHub Releases & main automatically with ETag caching (0 MB idle overhead).")
+                                        .font(DreamFont.sans(12))
+                                        .foregroundStyle(p.faint)
+                                }
+                                Spacer()
+                                if let update = controller.availableUpdate {
+                                    Button(controller.updateProgress != nil ? "Updating…" : update.strategy.primaryActionLabel) {
+                                        controller.reopenUpdatePopup()
+                                        if update.strategy.isOneClickInstallable {
+                                            Task { await controller.installAvailableUpdate() }
+                                        }
+                                    }
+                                    .font(DreamFont.sans(12, weight: .medium))
+                                    .foregroundStyle(p.primaryButtonFg)
+                                    .padding(.horizontal, 11)
+                                    .frame(height: 28)
+                                    .background(p.primaryButtonBg)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .buttonStyle(DreamPressButtonStyle())
+                                    .disabled(controller.updateProgress != nil)
+                                } else {
+                                    Button(controller.isCheckingForUpdates ? "Checking…" : "Check now") {
+                                        Task { await controller.checkForUpdates(userInitiated: true) }
+                                    }
+                                    .font(DreamFont.sans(12, weight: .medium))
+                                    .foregroundStyle(p.text)
+                                    .padding(.horizontal, 11)
+                                    .frame(height: 28)
+                                    .background(p.wash)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    .buttonStyle(DreamPressButtonStyle())
+                                    .disabled(controller.isCheckingForUpdates)
+                                }
+                            }
+                            .padding(14)
+
+                            Divider().overlay(p.lineSubtle).padding(.horizontal, 14)
+
+                            Toggle(isOn: $controller.autoCheckUpdatesEnabled) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Check for updates automatically")
+                                        .font(DreamFont.sans(13, weight: .medium))
+                                        .foregroundStyle(p.text)
+                                    Text("Shows a quiet update popup whenever a newer Copycat version is pushed to GitHub.")
+                                        .font(DreamFont.sans(12))
+                                        .foregroundStyle(p.faint)
+                                }
+                            }
+                            .toggleStyle(.switch)
+                            .padding(14)
+                        }
+                        .background(p.appBg)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.line, lineWidth: 1))
+                    }
+
                     // Quiet Local Storage & Diagnostics
                     VStack(alignment: .leading, spacing: 10) {
                         Text("LOCAL STORAGE & MEMORY")

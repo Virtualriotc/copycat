@@ -16,6 +16,14 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/Fonts"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/Copycat"
 strip -x "$APP_DIR/Contents/MacOS/Copycat" 2>/dev/null || true
 cp "$ROOT/Resources/Info.plist" "$APP_DIR/Contents/Info.plist"
+BUILD_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+if [ -n "$BUILD_COMMIT" ]; then
+  /usr/libexec/PlistBuddy -c "Delete :CopycatBuildCommit" "$APP_DIR/Contents/Info.plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Add :CopycatBuildCommit string $BUILD_COMMIT" "$APP_DIR/Contents/Info.plist" >/dev/null 2>&1 || true
+fi
+/usr/libexec/PlistBuddy -c "Delete :CopycatBuildDate" "$APP_DIR/Contents/Info.plist" >/dev/null 2>&1 || true
+/usr/libexec/PlistBuddy -c "Add :CopycatBuildDate string $BUILD_DATE" "$APP_DIR/Contents/Info.plist" >/dev/null 2>&1 || true
 cp "$ROOT/Resources/Fonts/"*.ttf "$APP_DIR/Contents/Resources/Fonts/"
 if [ -f "$ROOT/Resources/AppIcon.icns" ]; then
   cp "$ROOT/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"

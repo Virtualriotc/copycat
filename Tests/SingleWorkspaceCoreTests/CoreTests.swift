@@ -1112,4 +1112,64 @@ struct CoreTests {
         ])
         #expect(cleanedTail == "PASS report.html")
     }
+
+    @Test("AppUpdater semver compare, trusted GitHub URL pinning, SHA-256 parsing, release & compare JSON parsing")
+    func appUpdaterParsersAndSecurity() {
+        #expect(AppUpdater.isNewerSemVer("v0.4.1", than: "0.4.0"))
+        #expect(AppUpdater.isNewerSemVer("1.0.0", than: "0.9.9"))
+        #expect(!AppUpdater.isNewerSemVer("0.4.0", than: "0.4.0"))
+        #expect(!AppUpdater.isNewerSemVer("0.3.9", than: "0.4.0"))
+        #expect(!AppUpdater.isNewerSemVer("v0.4.0-rc1", than: "0.4.0"))
+
+        #expect(AppUpdater.isTrustedGitHubDownloadURL(URL(string: "https://github.com/Virtualriotc/copycat/releases/download/v0.4.1/Copycat-0.4.1-macos-arm64.zip")!))
+        #expect(AppUpdater.isTrustedGitHubDownloadURL(URL(string: "https://objects.githubusercontent.com/github-production-release-asset/123")!))
+        #expect(!AppUpdater.isTrustedGitHubDownloadURL(URL(string: "http://github.com/Virtualriotc/copycat")!))
+        #expect(!AppUpdater.isTrustedGitHubDownloadURL(URL(string: "https://evil-github.com.attacker.example/payload.zip")!))
+        #expect(!AppUpdater.isTrustedGitHubDownloadURL(URL(string: "file:///tmp/evil.zip")!))
+
+        let hashA = String(repeating: "a", count: 64)
+        let hashB = String(repeating: "b", count: 64)
+        let sums = """
+        \(hashA)  Copycat-0.4.1-macos-arm64.dmg
+        \(hashB)  Copycat-0.4.1-macos-arm64.zip
+        """
+        #expect(AppUpdater.parseSHA256Sums(sums, forAsset: "Copycat-0.4.1-macos-arm64.zip") == hashB)
+        #expect(AppUpdater.parseSHA256Sums(sums, forAsset: "missing.zip") == nil)
+
+        let releaseJSON = Data("""
+        {
+          "tag_name": "v0.4.1",
+          "draft": false,
+          "prerelease": false,
+          "html_url": "https://github.com/Virtualriotc/copycat/releases/tag/v0.4.1",
+          "body": "## Highlights\\n- One-click in-app updates\\n- Subtle Teams speaker grouping\\n",
+          "assets": [
+            {"name": "Copycat-0.4.1-macos-x86_64.zip", "browser_download_url": "https://github.com/Virtualriotc/copycat/releases/download/v0.4.1/Copycat-0.4.1-macos-x86_64.zip"},
+            {"name": "Copycat-0.4.1-macos-arm64.zip", "browser_download_url": "https://github.com/Virtualriotc/copycat/releases/download/v0.4.1/Copycat-0.4.1-macos-arm64.zip"},
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/Virtualriotc/copycat/releases/download/v0.4.1/SHA256SUMS.txt"}
+          ]
+        }
+        """.utf8)
+        let parsedRel = AppUpdater.parseLatestReleaseResponse(data: releaseJSON, arch: "arm64")
+        #expect(parsedRel?.tag == "v0.4.1")
+        #expect(parsedRel?.zipName == "Copycat-0.4.1-macos-arm64.zip")
+        #expect(parsedRel?.checksumURL != nil)
+        #expect(parsedRel?.notes == ["One-click in-app updates", "Subtle Teams speaker grouping"])
+
+        let compareJSON = Data("""
+        {
+          "status": "ahead",
+          "ahead_by": 2,
+          "html_url": "https://github.com/Virtualriotc/copycat/compare/abc...main",
+          "commits": [
+            {"sha": "1111111", "commit": {"message": "First fix\\n\\nBody details"}},
+            {"sha": "2222222", "commit": {"message": "Second fix"}}
+          ]
+        }
+        """.utf8)
+        let parsedCmp = AppUpdater.parseCompareResponse(data: compareJSON)
+        #expect(parsedCmp?.aheadBy == 2)
+        #expect(parsedCmp?.latestSHA == "2222222")
+        #expect(parsedCmp?.headlines == ["Second fix", "First fix"])
+    }
 }

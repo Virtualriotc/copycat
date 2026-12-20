@@ -142,6 +142,7 @@ To package a distributable drag-and-drop `.dmg` + `.zip` + `SHA256SUMS.txt` unde
 - **Zero Cloud Telemetry:** Copycat talks only to your local Orca CLI and the MCP server URL you explicitly configure.
 - **Keychain-Backed Auth:** OAuth 2.1 tokens are stored in macOS Keychain (`0600` fallback if headless) and purged immediately on **Sign out**.
 
+- **One-Click In-App Updates:** Copycat automatically checks GitHub (ETag-cached, 0 MB idle overhead) and shows a calm bottom-right update popup with a changelog and **Update & Relaunch** — fast-forward pulling & rebuilding local clones or downloading SHA-256 verified GitHub Release ZIPs without touching Terminal (also via **Copycat → Check for Updates…**, `⌘K`, or **Settings**).
 - **In-App Bug Reports & Suggestions:** Click **Feedback / Issue** in **Settings** (`⌘,`), `⌘K`, or the **Copycat** menu bar to open a pre-filled GitHub issue template with your macOS version and memory footprint (zero private data).
 
 See [`PRODUCT.md`](./PRODUCT.md), [`DESIGN.md`](./DESIGN.md), and [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full design system and engineering architecture.

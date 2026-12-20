@@ -144,6 +144,21 @@ struct RootShellView: View {
                     .transition(modalTransition)
             }
 
+            if let update = controller.availableUpdate,
+               controller.isUpdatePopupVisible,
+               !controller.hasAnyModalOpen || controller.updateProgress != nil {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        UpdatePopupView(controller: controller, update: update)
+                            .padding(.trailing, 20)
+                            .padding(.bottom, controller.activeToast != nil ? 66 : 20)
+                    }
+                }
+                .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .scale(scale: 0.97)).combined(with: .opacity))
+            }
+
             if let toast = controller.activeToast {
                 VStack {
                     Spacer()
@@ -376,6 +391,38 @@ struct RootShellView: View {
                 if let meeting = controller.nextUpcomingMeeting {
                     nextMeetingSidebarCard(meeting)
                         .padding(.bottom, 6)
+                }
+
+                // Whisper-quiet Update Available pill when the user clicked "Later"
+                if let update = controller.availableUpdate, !controller.isUpdatePopupVisible {
+                    Button {
+                        controller.reopenUpdatePopup()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(palette.accent)
+                                .frame(width: 6, height: 6)
+                            Text("Update available")
+                                .font(DreamFont.sans(12, weight: .medium))
+                                .foregroundStyle(palette.text)
+                            Spacer()
+                            Text(update.badgeLabel.split(separator: "·").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? "New")
+                                .font(DreamFont.mono(10))
+                                .foregroundStyle(palette.accentText)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(palette.accentSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(palette.accent.opacity(0.25), lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(DreamPressButtonStyle(scale: 0.98))
+                    .padding(.bottom, 6)
+                    .help("Open Copycat update popup")
                 }
 
                 HStack(spacing: 4) {

@@ -120,6 +120,10 @@ final class KeyboardRouter {
                 controller.closeThread()
                 return true
             }
+            if controller.isUpdatePopupVisible && controller.updateProgress == nil {
+                controller.dismissUpdatePopupForLater()
+                return true
+            }
             return false
         }
 

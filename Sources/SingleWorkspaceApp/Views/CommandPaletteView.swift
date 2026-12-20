@@ -221,6 +221,10 @@ struct CommandPaletteView: View {
                 controller.closePalette()
                 controller.toggleTheme()
             },
+            PaletteCommand(id: "cmd-check-updates", label: "Check for updates (GitHub)", hotkey: "") {
+                controller.closePalette()
+                Task { await controller.checkForUpdates(userInitiated: true) }
+            },
             PaletteCommand(id: "cmd-feedback", label: "Report issue / Send feedback (GitHub)…", hotkey: "") {
                 controller.closePalette()
                 controller.openGitHubFeedback()
