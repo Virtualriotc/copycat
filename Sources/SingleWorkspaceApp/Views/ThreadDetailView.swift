@@ -10,7 +10,6 @@ struct ThreadDetailView: View {
     let thread: ThreadDetail
     var embeddedInSplit: Bool = false
     @Environment(\.dream) private var p
-    @FocusState private var composerFocused: Bool
     @FocusState private var worktreeCommentFocused: Bool
     @State private var isEditingWorktreeComment: Bool = false
     @State private var worktreeCommentDraft: String = ""
@@ -67,7 +66,7 @@ struct ThreadDetailView: View {
                         if !isAgentThread {
                             ReplyDraftRow(controller: controller, thread: thread)
                         }
-                        replyComposer
+                        ThreadReplyComposerSection(controller: controller, thread: thread)
                     }
                     .frame(maxWidth: 720)
                     .padding(.horizontal, embeddedInSplit ? 26 : 44)
@@ -80,15 +79,6 @@ struct ThreadDetailView: View {
             .id(thread.id)
         }
         .background(p.appBg)
-        .onChange(of: controller.focusComposerToken) { _, _ in
-            composerFocused = true
-        }
-        .onChange(of: composerFocused) { _, focused in
-            controller.composerExpanded = focused
-            if focused {
-                Task { await controller.markShownThreadRead(thread.id) }
-            }
-        }
         .onChange(of: thread.id) { _, _ in
             isEditingWorktreeComment = false
             worktreeCommentDraft = ""
@@ -1479,9 +1469,25 @@ struct ThreadDetailView: View {
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.line, lineWidth: 1))
     }
 
-    // MARK: - Clean, Honest Bottom Reply Composer (Per-Thread Send Lock + Focus Border Ring)
+}
 
-    private var replyComposer: some View {
+/// Isolated child view for the bottom reply composer so per-keystroke edits to `draftText`/`agentReplyText`
+/// never re-evaluate the message scroll view, Teams speaker grouping, or attributed prose blocks.
+private struct ThreadReplyComposerSection: View {
+    @Bindable var controller: WorkspaceController
+    let thread: ThreadDetail
+    @Environment(\.dream) private var p
+    @FocusState private var composerFocused: Bool
+
+    private var isAgentThread: Bool {
+        thread.summary.source == .orca
+    }
+
+    private var isSendingThisThread: Bool {
+        controller.isSending(threadId: thread.id)
+    }
+
+    var body: some View {
         let binding = isAgentThread ? $controller.agentReplyText : $controller.draftText
         let canSend = !binding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSendingThisThread
         let placeholder: String = {
@@ -1498,11 +1504,20 @@ struct ThreadDetailView: View {
             return "Reply to \(target)…"
         }()
 
-        return VStack(spacing: 6) {
+        VStack(spacing: 6) {
             ForEach(controller.scheduledMessages(for: thread.id)) { message in
                 ScheduledMessageBanner(controller: controller, message: message)
             }
             composerBox(binding: binding, canSend: canSend, placeholder: placeholder)
+        }
+        .onChange(of: controller.focusComposerToken) { _, _ in
+            composerFocused = true
+        }
+        .onChange(of: composerFocused) { _, focused in
+            controller.composerExpanded = focused
+            if focused {
+                Task { await controller.markShownThreadRead(thread.id) }
+            }
         }
     }
 

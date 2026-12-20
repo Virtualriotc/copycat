@@ -45,6 +45,12 @@ final class ReplyDrafter {
         openQuestionThreadIds.remove(threadId)
     }
 
+    func reset() {
+        cancel()
+        draftedThreadIds.removeAll()
+        openQuestionThreadIds.removeAll()
+    }
+
     func waitUntilDone() async {
         await task?.value
     }

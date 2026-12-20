@@ -114,13 +114,23 @@ extension WorkspaceController {
         isScheduledListOpen = false
         switch message.content {
         case .reply(let threadId, let text, let replyAll):
-            returnReplyText(text, threadId: threadId, replyAll: replyAll)
-            await saveDraftsNow()
-            if openThreadId != threadId {
-                jumpToThread(id: threadId)
-                await openThread(id: threadId)
+            if (try? await database.fetchThreadDetail(id: threadId)) != nil {
+                returnReplyText(text, threadId: threadId, replyAll: replyAll)
+                await saveDraftsNow()
+                if openThreadId != threadId {
+                    jumpToThread(id: threadId)
+                    await openThread(id: threadId)
+                }
+                focusReplyComposer()
+            } else {
+                var fallback = ComposeDraft()
+                fallback.channel = threadId.hasPrefix("teams-") ? .teams : .outlook
+                fallback.body = text
+                promoteToComposeDraft(fallback)
+                await saveDraftsNow()
+                openCompose()
+                showToast(ToastPayload(message: "Original conversation is gone — opened your scheduled reply in Compose"))
             }
-            focusReplyComposer()
         case .compose(let draft):
             promoteToComposeDraft(draft)
             await saveDraftsNow()
@@ -157,8 +167,23 @@ extension WorkspaceController {
         }
     }
 
+    func cancelScheduledMessage(id: String) async {
+        guard !sendingScheduledIds.contains(id),
+              let index = scheduledMessages.firstIndex(where: { $0.id == id }) else { return }
+        let removed = scheduledMessages.remove(at: index)
+        await saveDraftsNow()
+        if scheduledMessages.isEmpty {
+            stopScheduledMessageTimers()
+            isScheduledListOpen = false
+        } else {
+            startSendingScheduledMessages()
+        }
+        showToast(ToastPayload(message: "Cancelled scheduled message to \(removed.recipient)"))
+    }
+
     func sendScheduledMessageNow(id: String) async {
         guard let message = scheduledMessages.first(where: { $0.id == id }) else { return }
+        isScheduledListOpen = false
         await send(message)
         if scheduledMessages.isEmpty {
             stopScheduledMessageTimers()
@@ -179,17 +204,21 @@ extension WorkspaceController {
         }
         installScheduledWakeObservers()
         scheduledSendTask = Task { [weak self] in
-            while let self, !Task.isCancelled, let next = self.scheduledMessages.first?.sendAt {
+            while !Task.isCancelled {
+                let nextDeadline: Date? = self?.scheduledMessages.first?.sendAt
+                guard let next = nextDeadline else { break }
                 let remaining = next.timeIntervalSinceNow
                 if remaining > 0.25 {
                     // Sleep directly to the exact deadline (capped at 1 hour); wake/clock observers restart immediately on wake.
+                    // Do not hold a strong self reference across the sleep.
                     let sleepSeconds = min(3600.0, remaining)
                     try? await Task.sleep(nanoseconds: UInt64(sleepSeconds * 1_000_000_000))
                     guard !Task.isCancelled else { break }
                 }
-                await self.sendDueMessages()
+                guard let controller = self else { break }
+                await controller.sendDueMessages()
                 // Avoid tight loop if a message failed or still waits.
-                if let nextAfter = self.scheduledMessages.first?.sendAt, nextAfter == next, nextAfter.timeIntervalSinceNow <= 0.25 {
+                if let nextAfter = controller.scheduledMessages.first?.sendAt, nextAfter == next, nextAfter.timeIntervalSinceNow <= 0.25 {
                     try? await Task.sleep(nanoseconds: 500_000_000)
                 }
             }
@@ -282,7 +311,15 @@ extension WorkspaceController {
         guard !sendingScheduledIds.contains(message.id),
               let index = scheduledMessages.firstIndex(where: { $0.id == message.id }) else { return }
         scheduledMessages.remove(at: index)
-        returnToDrafts(message.content)
+        if case .reply(let threadId, let text, _) = message.content,
+           (try? await database.fetchThreadDetail(id: threadId)) == nil {
+            var fallback = ComposeDraft()
+            fallback.channel = threadId.hasPrefix("teams-") ? .teams : .outlook
+            fallback.body = text
+            returnToDrafts(.compose(fallback))
+        } else {
+            returnToDrafts(message.content)
+        }
         await saveDraftsNow()
         let reason = "Copycat wasn't running \(SendLater.label(for: message.sendAt))"
         showToast(ToastPayload(message: "Not sent to \(message.recipient): \(reason). It's back as a draft", isError: true))

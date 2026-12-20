@@ -107,6 +107,7 @@ struct ConnectionsView: View {
                                     ForEach(controller.discoveredMCPServers.prefix(4)) { server in
                                         let active = controller.mcpServerURLInput == server.url
                                         Button {
+                                            guard confirmEndpointSwitchIfNeeded(to: server.url) else { return }
                                             Task { await controller.selectDiscoveredMCPServer(server) }
                                         } label: {
                                             HStack(spacing: 5) {
@@ -159,10 +160,9 @@ struct ConnectionsView: View {
                                     .disabled(controller.isSigningInM365)
                                 } else {
                                     Button("Save URL") {
+                                        guard confirmEndpointSwitchIfNeeded(to: controller.mcpServerURLInput) else { return }
                                         Task {
-                                            if await controller.saveMCPEndpointURL(controller.mcpServerURLInput) {
-                                                controller.showToast(ToastPayload(message: "Saved MCP server URL"))
-                                            }
+                                            _ = await controller.saveMCPEndpointURL(controller.mcpServerURLInput)
                                         }
                                     }
                                     .font(DreamFont.sans(12, weight: .medium))
@@ -338,6 +338,29 @@ struct ConnectionsView: View {
             }
         }
         .background(p.appBg)
+    }
+
+    private func confirmEndpointSwitchIfNeeded(to targetURL: String) -> Bool {
+        let normalized = targetURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard controller.m365Auth.signedIn,
+              !normalized.isEmpty,
+              normalized != controller.m365Auth.configuredURL else { return true }
+        let scheduledCount = controller.scheduledMessages.count
+        let pendingCount = controller.pendingSends.count
+        guard scheduledCount > 0 || pendingCount > 0 else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Switch MCP server and sign out?"
+        var parts: [String] = []
+        if scheduledCount > 0 {
+            parts.append("\(scheduledCount) scheduled message\(scheduledCount == 1 ? "" : "s")")
+        }
+        if pendingCount > 0 {
+            parts.append("\(pendingCount) pending send\(pendingCount == 1 ? "" : "s")")
+        }
+        alert.informativeText = "Switching servers signs out of your current Microsoft 365 session and cancels \(parts.joined(separator: " and "))."
+        alert.addButton(withTitle: "Switch Server")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func sectionHeader(_ title: String, subtitle: String) -> some View {

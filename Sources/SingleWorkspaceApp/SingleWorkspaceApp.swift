@@ -212,16 +212,22 @@ struct SingleWorkspaceApp: App {
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
 
+                let targetRow = controller.resolveTargetThreadId(explicit: nil)
+                    .flatMap { id in controller.allWorkRows.first(where: { $0.id == id }) }
+                let hasVisibleHumanThread = (controller.destination == .inbox || controller.isSplitChannelDestination)
+                    && controller.activeThread != nil
+                    && controller.activeThread?.summary.source != .orca
+                let hasOutlookTarget = (controller.destination == .inbox || controller.destination == .outlook)
+                    && (controller.activeThread?.summary.source == .outlook || targetRow?.source == .outlook)
+
                 Button("Hand Off to Orca Agent…") {
                     guard !controller.isOAuthModalVisible, !controller.hasAnyModalOpen else { return }
-                    let visibleHuman = (controller.destination == .inbox || controller.isSplitChannelDestination)
-                        && controller.activeThread != nil
-                        && controller.activeThread?.summary.source != .orca
-                    if visibleHuman, let thread = controller.activeThread {
+                    if hasVisibleHumanThread, let thread = controller.activeThread {
                         controller.openAgentHandoff(for: thread)
                     }
                 }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(!hasVisibleHumanThread)
 
                 Button("New Orca Worktree Agent…") {
                     guard !controller.isOAuthModalVisible else { return }
@@ -240,24 +246,34 @@ struct SingleWorkspaceApp: App {
                     controller.openForwardCompose()
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(!hasOutlookTarget)
 
                 Button("Archive in Outlook") {
                     guard !controller.isOAuthModalVisible, !controller.hasAnyModalOpen else { return }
                     Task { await controller.archiveOutlookEmail() }
                 }
+                .disabled(!hasOutlookTarget)
 
                 Button("Delete in Outlook") {
                     guard !controller.isOAuthModalVisible, !controller.hasAnyModalOpen else { return }
                     Task { await controller.deleteOutlookEmail() }
                 }
+                .disabled(!hasOutlookTarget)
 
                 Divider()
+
+                Button("Catch Up on the Last 24 Hours") {
+                    guard !controller.isOAuthModalVisible else { return }
+                    controller.dismissAllOverlays()
+                    controller.openLastDayCatchUp()
+                }
 
                 Button("Send Later…") {
                     guard !controller.isOAuthModalVisible else { return }
                     controller.openSendLater()
                 }
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
+                .disabled(!controller.m365Auth.signedIn)
 
                 Button("Scheduled Messages…") {
                     guard !controller.isOAuthModalVisible, !controller.scheduledMessages.isEmpty else { return }

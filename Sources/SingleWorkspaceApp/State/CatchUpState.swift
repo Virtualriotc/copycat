@@ -12,6 +12,7 @@ final class CatchUpState {
 
     /// Set when the user comes back after a long break, until they close the catch-up.
     private(set) var awaySince: Date?
+    private(set) var isManualLastDay = false
     var isOpen = false
     /// What to show per conversation, kept until its message changes.
     private(set) var sentences: [String: (updatedAt: Date, text: String)] = [:]
@@ -70,6 +71,7 @@ final class CatchUpState {
         // A catch-up that was never closed keeps its earlier start.
         if awaySince == nil, let lastSeen, CatchUp.wasAwayLongEnough(since: lastSeen, now: now) {
             awaySince = lastSeen
+            isManualLastDay = false
         }
         remember(now)
     }
@@ -81,14 +83,16 @@ final class CatchUpState {
         }
     }
 
-    func open(since date: Date) {
+    func open(since date: Date, isManualLastDay: Bool = false) {
         awaySince = date
+        self.isManualLastDay = isManualLastDay
         isOpen = true
     }
 
     func close() {
         isOpen = false
         awaySince = nil
+        isManualLastDay = false
         sentences = [:]
     }
 
@@ -112,7 +116,7 @@ extension WorkspaceController {
 
     func openLastDayCatchUp() {
         selectInboxRoot()
-        catchUp.open(since: Date().addingTimeInterval(-86_400))
+        catchUp.open(since: Date().addingTimeInterval(-86_400), isManualLastDay: true)
     }
 
     /// Finds what to show for each message, one after the other.

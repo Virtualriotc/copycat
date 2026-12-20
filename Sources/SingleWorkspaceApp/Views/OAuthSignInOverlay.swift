@@ -150,6 +150,7 @@ struct ShortcutsHelpOverlay: View {
         ("/", "Filter current view"),
         ("↵ / Esc", "Open · Back / close"),
         ("⌘⇧N / ⌘⇧R", "New label · Sync workspace"),
+        ("⌘⇧O / ⌘⇧D", "Agent layout · Light / Dark"),
         ("?", "Toggle keyboard shortcuts")
     ]
 
@@ -162,10 +163,10 @@ struct ShortcutsHelpOverlay: View {
         ("F", "Quick label & auto-label"),
         ("U", "Toggle read / unread"),
         ("S", "Star / unstar"),
-        ("R / ⌘↵", "Reply · Send (5s Undo on M365)"),
+        ("R / ⌘↵", "Reply · Send (5s Undo)"),
         ("⌘⇧↵", "Send later"),
         ("E / L", "Mark done · Mute"),
-        ("Z / ⌘Z", "Undo · ⌘⇧O Agents · ⌘⇧D Theme")
+        ("Z / ⌘Z", "Undo (5s outbox / triage)")
     ]
 
     var body: some View {

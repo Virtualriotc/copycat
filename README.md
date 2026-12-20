@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>One calm, native macOS inbox for your coding agents, Microsoft Teams, and Outlook.</strong><br/>
-  Pure native Swift 6.2+ + SwiftUI + AppKit + SQLite WAL/FTS5 — zero Electron, zero WKWebView, ~6 MB app bundle, &lt;50 MB physical RAM.
+  Pure native Swift 6.2+ + SwiftUI + AppKit + SQLite WAL/FTS5 — zero Electron, zero WKWebView, ~7 MB app bundle, ~45–50 MB live physical RAM.
 </p>
 
 <p align="center">
@@ -24,7 +24,7 @@ Switching between coding agent terminals, Microsoft Teams chats/channels, and Ou
   - Both threads stay bidirectionally linked (`Handed off to Claude · api-gateway`) — and once the agent finishes, click **Draft reply →** to pre-fill the Teams/Outlook composer with the agent's update (strictly un-sent until you review and hit `⌘↵`).
 - **Structured Workspaces — Unified or Dedicated (`⌘1` – `⌘4`)**
   - **All Inbox (`⌘1`):** Groups conversations cleanly **By Source** (`Teams · Outlook · Agents`) with collapsible sections and inline `/` filtering — or toggle **Timeline** in one click.
-  - **Teams (`⌘2`):** Native split-pane workspace separating **Direct Messages**, **Group Chats**, and **Subscribed Channels (`#`)** with real channel thread replies and **New 1:1 DM** creation (`C` → Teams → New DM).
+  - **Teams (`⌘2`):** Native split-pane workspace separating **Direct Messages**, **Group Chats** (with consecutive turn grouping and subtle mineral speaker separation), and **Subscribed Channels (`#`)** with real channel thread replies and **New 1:1 DM** creation (`C` → Teams → New DM).
   - **Outlook (`⌘3`):** Full direct-write email client — **Delete in Outlook (`⌘⌫`)**, **Archive in Outlook (`⇧E`)**, **Move to any Outlook folder**, **Forward (`⌘⇧F`)**, optional **"Mark Done archives in Outlook"** toggle, clickable links, Markdown & code blocks, collapsible quotes, **To / CC**, attachment chips, two-way Read/Unread sync (`U`), and **Reply / Reply all** (every destructive write or external send protected by the **5-second `Undo Z` grace window**).
   - **Orca Coding Agents (`⌘4` / `⌘⇧O`):** Full Orca-class agent command center — **By Project** tree (pinned worktrees, subagent nesting, scheduled **Automations**, **`+ New` worktree launcher `⌘⇧T`**) or **Unified Flow**, plus **`Chat | Diff | Terminal`** (`D` / `T`) with native color-coded git diff review + 1-click file comments back to the agent, live board status (`Todo` / `In progress` / `In review` / `Completed`), editable checkpoint notes, linked PR/Issue pills, and **Orchestration Decision Gate** resolution.
 - **Universal Quick Compose (`C` / `⌘N`), Send Later (`⌘⇧↵`) & Time-Based Snooze (`H`)**
@@ -41,7 +41,7 @@ Switching between coding agent terminals, Microsoft Teams chats/channels, and Ou
   - **Interactive macOS Notifications:** High-signal-only alerts (Teams DMs, `@mentions`, human emails, blocked Orca agents) with inline **Reply** (5s Undo), **Done**, and **Snooze** actions (locked behind macOS authentication) + Dock unread badge.
 - **Fluid UI & Local Maintainer Agent (`⌘⇧U` / `~/.config/copycat/ui.json`)**
   - Adapt Copycat's **accent color**, **row density**, **font family (`Geist` / `SF Pro` / `Mono`)**, **text scale**, **corner radius**, **sidebar width**, and **vibrancy** live with zero rebuild — via Settings, plain-English prompts (`⌘⇧U`), or by letting any local AI agent edit `~/.config/copycat/ui.json`.
-  - For deeper structural tweaks, click **Ask Maintainer Agent (`⌘↵`)** to spin up a local Orca worktree agent on your Copycat clone (or copy a self-contained prompt for Claude Code / Codex / Cursor / Antigravity). See [`docs/FLUID_UI.md`](./docs/FLUID_UI.md).
+  - For deeper structural tweaks, click **Ask Maintainer Agent** to spin up a local Orca worktree agent on your Copycat clone (or copy a self-contained prompt for Claude Code / Codex / Cursor / Antigravity). See [`docs/FLUID_UI.md`](./docs/FLUID_UI.md).
 - **Gmail-Speed Labeling & Standards-Based OAuth 2.1 MCP**
   - Press `F` to label, create on `Enter`, pick smart local suggestions, and auto-label future messages from that sender, channel, or project.
   - Auto-discovers existing Streamable HTTP MCP servers from **Claude Code**, **Claude Desktop**, **Cursor**, **Codex**, or **Antigravity** (or paste any URL) using RFC 9728 / RFC 8414 PKCE S256 with macOS Keychain storage.
@@ -60,7 +60,7 @@ Switching between coding agent terminals, Microsoft Teams chats/channels, and Ou
 
 | Metric | Copycat (Native Swift 6) | Typical Electron / Web Wrapper |
 |---|---|---|
-| App Bundle Size | **~6 MB** | 180 – 350 MB |
+| App Bundle Size | **~7 MB** | 180 – 350 MB |
 | Physical RAM (Live) | **~39 – 45 MB** (`< 50 MB` idle budget) | 450 – 900 MB |
 | Idle CPU | **0.0%** (occlusion-aware backoff) | 2 – 8% |
 | Local Search (`⌘K`) | **< 5 ms** (SQLite FTS5) | 80 – 400 ms |
@@ -81,7 +81,7 @@ cd copycat
 # Run unit tests (Swift Testing)
 ./scripts/test.sh
 
-# Build Copycat.app (~6 MB)
+# Build Copycat.app (~7 MB)
 ./scripts/bundle-app.sh
 
 # Launch directly (or install to /Applications for Spotlight & macOS notifications)
@@ -93,7 +93,7 @@ open Copycat.app
 
 - **Orca Coding Agents (Optional):** Automatically connects when [Orca](https://orca.dev) is running locally (`orca` CLI). Copycat also runs cleanly without Orca if you only want Teams & Outlook.
 - **Microsoft Teams & Outlook (Optional):** Connects to any **Streamable HTTP MCP server** exposing Microsoft Graph tools (`graphs__list_chats`, `graphs__list_mail`, `graphs__list_teams`, etc. or a multi-area dispatcher) secured with standard **OAuth 2.1 PKCE** (RFC 9728 / RFC 8414 / RFC 7591). Copycat automatically discovers configured servers from **Claude Code**, **Claude Desktop**, **Cursor**, **Codex**, or **Antigravity** — or paste your server URL directly in **Connections (`⌘5`)** (or pass `COPYCAT_MCP_URL`).
-- **Offline Preview / Visual QA:** Want to explore the UI immediately with fictional sample data? Run `./Copycat.app/Contents/MacOS/Copycat --verify-ui /tmp/copycat-qa --public-demo`.
+- **Offline Visual QA / Screenshot Preview:** Want to inspect every Light & Dark screen using fictional sample data without connecting any account? Run `./Copycat.app/Contents/MacOS/Copycat --verify-ui /tmp/copycat-qa --public-demo && open /tmp/copycat-qa` to render offscreen Retina PNGs.
 
 To package a distributable drag-and-drop `.dmg` + `.zip` + `SHA256SUMS.txt` under `release/`:
 
@@ -125,7 +125,7 @@ To package a distributable drag-and-drop `.dmg` + `.zip` + `SHA256SUMS.txt` unde
 | `⌘⇧N` | Create a new label in the sidebar |
 | `U` | Toggle Read / Unread (syncs with Outlook) |
 | `S` | Star / Unstar |
-| `R` / `⌘↵` | Focus reply · Send (5-second `Undo Z` grace bar on M365) |
+| `R` / `⌘↵` | Focus reply · Send (5-second `Undo Z` grace bar on Teams & Outlook) |
 | `⌘⇧↵` | Schedule message with **Send Later** |
 | `E` / `L` | Mark Done · Mute |
 | `Z` / `⌘Z` | Undo (5s Outbox cancel or 20-step triage stack) |
@@ -141,6 +141,8 @@ To package a distributable drag-and-drop `.dmg` + `.zip` + `SHA256SUMS.txt` unde
 - **100% Local-First:** Cached threads, FTS5 search indexes, snooze timers, labels, and links live strictly on your Mac in SQLite WAL (hard 8 MB cache cap). Starred, labeled, snoozed, and linked threads are never pruned on sync.
 - **Zero Cloud Telemetry:** Copycat talks only to your local Orca CLI and the MCP server URL you explicitly configure.
 - **Keychain-Backed Auth:** OAuth 2.1 tokens are stored in macOS Keychain (`0600` fallback if headless) and purged immediately on **Sign out**.
+
+- **In-App Bug Reports & Suggestions:** Click **Feedback / Issue** in **Settings** (`⌘,`), `⌘K`, or the **Copycat** menu bar to open a pre-filled GitHub issue template with your macOS version and memory footprint (zero private data).
 
 See [`PRODUCT.md`](./PRODUCT.md), [`DESIGN.md`](./DESIGN.md), and [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full design system and engineering architecture.
 

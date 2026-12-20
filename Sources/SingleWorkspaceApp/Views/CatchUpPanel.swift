@@ -40,7 +40,7 @@ struct CatchUpPanel: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("While you were away")
+            Text(state.isManualLastDay ? "Last 24 hours" : "While you were away")
                 .font(DreamFont.sans(12.5, weight: .semibold))
                 .foregroundStyle(p.text)
             Text(headline)

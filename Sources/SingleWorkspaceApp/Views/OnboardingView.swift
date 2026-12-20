@@ -85,6 +85,16 @@ struct OnboardingView: View {
                                 ForEach(controller.discoveredMCPServers.prefix(4)) { server in
                                     let active = controller.mcpServerURLInput == server.url
                                     Button {
+                                        if controller.m365Auth.signedIn,
+                                           server.url != controller.m365Auth.configuredURL,
+                                           (!controller.scheduledMessages.isEmpty || !controller.pendingSends.isEmpty) {
+                                            let alert = NSAlert()
+                                            alert.messageText = "Switch MCP server and sign out?"
+                                            alert.informativeText = "Switching servers signs out of your current Microsoft 365 session and clears scheduled messages and cached drafts."
+                                            alert.addButton(withTitle: "Switch Server")
+                                            alert.addButton(withTitle: "Cancel")
+                                            guard alert.runModal() == .alertFirstButtonReturn else { return }
+                                        }
                                         Task { await controller.selectDiscoveredMCPServer(server) }
                                     } label: {
                                         HStack(spacing: 5) {

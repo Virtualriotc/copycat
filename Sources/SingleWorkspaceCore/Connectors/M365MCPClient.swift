@@ -387,6 +387,8 @@ public actor M365MCPClient {
                 tokens = nil
                 cachedProfile = nil
                 keychain.delete(account: Self.tokenKeychainAccount)
+                UserDefaults.standard.removeObject(forKey: Self.subscribedChannelsKey)
+                UserDefaults.standard.removeObject(forKey: Self.customizedChannelsKey)
             }
         }
     }
@@ -421,7 +423,9 @@ public actor M365MCPClient {
         }
         restoreSessionTask = task
         await task.value
-        restoreSessionTask = nil
+        if restoreSessionTask == task {
+            restoreSessionTask = nil
+        }
     }
 
     private func finishRestoreStoredSession(loaded: StoredOAuthTokens?) {
@@ -497,6 +501,8 @@ public actor M365MCPClient {
         cachedMailFolders = []
         lastMailFoldersFetch = nil
         keychain.delete(account: Self.tokenKeychainAccount)
+        UserDefaults.standard.removeObject(forKey: Self.subscribedChannelsKey)
+        UserDefaults.standard.removeObject(forKey: Self.customizedChannelsKey)
     }
 
     // MARK: - Dynamic OAuth 2.1 Discovery (RFC 9728 + RFC 8414) + PKCE Loopback Sign-In
@@ -791,16 +797,29 @@ public actor M365MCPClient {
         var hadPartialListError = false
 
         await withTaskGroup(of: (channels: [TeamsChannelDescriptor], failed: Bool).self) { group in
-            for team in limitedTeams {
-                guard let teamId = team["id"] as? String else { continue }
-                let teamName = ((team["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Team"
-                group.addTask { [self] in
-                    await self.fetchChannelsForTeam(teamId: teamId, teamName: teamName)
+            let maxConcurrent = 4
+            var nextIdx = 0
+
+            func enqueueNext() {
+                while nextIdx < limitedTeams.count {
+                    let team = limitedTeams[nextIdx]
+                    nextIdx += 1
+                    guard let teamId = team["id"] as? String else { continue }
+                    let teamName = ((team["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Team"
+                    group.addTask { [self] in
+                        await self.fetchChannelsForTeam(teamId: teamId, teamName: teamName)
+                    }
+                    return
                 }
             }
-            for await item in group {
+
+            for _ in 0..<min(maxConcurrent, limitedTeams.count) {
+                enqueueNext()
+            }
+            while let item = await group.next() {
                 if item.failed { hadPartialListError = true }
                 discovered.append(contentsOf: item.channels)
+                enqueueNext()
             }
         }
 
@@ -932,7 +951,7 @@ public actor M365MCPClient {
             args: ["teamId": channel.teamId, "channelId": channel.channelId, "top": 8]
         ) else { return .failed }
         var rawMsgs = resp["value"] as? [[String: Any]] ?? []
-        if let latestPostId = rawMsgs.first?["id"] as? String,
+        if let latestPostId = Self.newestChannelRootPostId(in: rawMsgs),
            let repliesResp = try? await callM365(
             op: "graphs__list_channel_replies",
             args: ["teamId": channel.teamId, "channelId": channel.channelId, "messageId": latestPostId, "top": 8]
@@ -952,7 +971,7 @@ public actor M365MCPClient {
         let profile = try await fetchMyProfile()
         let resp = try await callM365(op: "graphs__list_channel_messages", args: ["teamId": teamId, "channelId": channelId, "top": 15])
         var rawMsgs = resp["value"] as? [[String: Any]] ?? []
-        if let latestPostId = rawMsgs.first?["id"] as? String,
+        if let latestPostId = Self.newestChannelRootPostId(in: rawMsgs),
            let repliesResp = try? await callM365(
             op: "graphs__list_channel_replies",
             args: ["teamId": teamId, "channelId": channelId, "messageId": latestPostId, "top": 12]
@@ -1055,17 +1074,19 @@ public actor M365MCPClient {
             let maxConcurrent = 5
 
             func enqueueNext() {
-                guard nextIdx < indexedChats.count else { return }
-                let (idx, chat) = indexedChats[nextIdx]
-                nextIdx += 1
-                guard (chat["id"] as? String) != nil else { return }
-                let chatMeta = Self.extractChatMeta(chat: chat, myUserId: profile.id, myEmail: profile.email)
-                group.addTask { [self] in
-                    (idx, await self.fetchSingleTeamsThread(
-                        meta: chatMeta,
-                        myUserId: profile.id,
-                        myDisplayName: profile.displayName
-                    ))
+                while nextIdx < indexedChats.count {
+                    let (idx, chat) = indexedChats[nextIdx]
+                    nextIdx += 1
+                    guard (chat["id"] as? String) != nil else { continue }
+                    let chatMeta = Self.extractChatMeta(chat: chat, myUserId: profile.id, myEmail: profile.email)
+                    group.addTask { [self] in
+                        (idx, await self.fetchSingleTeamsThread(
+                            meta: chatMeta,
+                            myUserId: profile.id,
+                            myDisplayName: profile.displayName
+                        ))
+                    }
+                    return
                 }
             }
 
@@ -1490,6 +1511,7 @@ public actor M365MCPClient {
         public let topic: String?
         public let displayTitle: String
         public let memberCount: Int
+        public let hasOtherMembers: Bool
         public let otherMemberEmails: [String]
         public let lastReadDate: Date?
         public let lastUpdatedDate: Date
@@ -1505,6 +1527,7 @@ public actor M365MCPClient {
         let members = chat["members"] as? [[String: Any]] ?? []
         var otherNames: [String] = []
         var otherEmails: [String] = []
+        var otherMemberCount = 0
         for m in members {
             let uid = m["userId"] as? String
             let email = m["email"] as? String
@@ -1512,6 +1535,7 @@ public actor M365MCPClient {
             let isMe = (uid != nil && uid == myUserId)
                 || (email != nil && !myEmail.isEmpty && email!.lowercased() == myEmail.lowercased())
             if !isMe {
+                otherMemberCount += 1
                 if let name, !name.isEmpty { otherNames.append(name) }
                 if let email, !email.isEmpty { otherEmails.append(email) }
             }
@@ -1536,6 +1560,7 @@ public actor M365MCPClient {
             topic: (topic?.isEmpty == false) ? topic : nil,
             displayTitle: displayTitle,
             memberCount: max(members.count, otherNames.count + 1),
+            hasOtherMembers: otherMemberCount > 0 || !otherNames.isEmpty || !otherEmails.isEmpty,
             otherMemberEmails: otherEmails,
             lastReadDate: lastReadDate,
             lastUpdatedDate: lastUpdatedDate,
@@ -1551,6 +1576,11 @@ public actor M365MCPClient {
         var parsed: [MessageItem] = []
         for msg in rawMessages {
             guard let id = msg["id"] as? String else { continue }
+            if let deleted = msg["deletedDateTime"] as? String, !deleted.isEmpty {
+                continue
+            }
+            let rawType = (msg["messageType"] as? String)?.lowercased() ?? "message"
+            guard rawType == "message" else { continue }
             var text = (msg["readableText"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if text.isEmpty, let bodyObj = msg["body"] as? [String: Any], let html = bodyObj["content"] as? String {
@@ -1592,24 +1622,85 @@ public actor M365MCPClient {
         return parsed.sorted { $0.timestamp < $1.timestamp }
     }
 
-    /// Checks whether a message explicitly mentions the user's first name or full name (word-boundary safe).
+    /// Checks whether a message explicitly mentions the user's first name or full name (word-boundary safe),
+    /// handling both `"First Last"` and Active Directory `"Last, First"` formats plus 2-letter `@first` names.
     public static func textMentionsUser(_ text: String, displayName: String) -> Bool {
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty, trimmedName.lowercased() != "you" else { return false }
 
-        let parts = trimmedName.split(separator: " ").map(String.init)
-        var needles: [String] = [trimmedName]
-        if let first = parts.first, first.count >= 3 {
-            needles.append(first)
+        let punctuation = CharacterSet.punctuationCharacters.union(.whitespaces)
+        var exactNeedles: [String] = [trimmedName]
+        var firstName: String?
+
+        if trimmedName.contains(",") {
+            let commaParts = trimmedName.split(separator: ",", maxSplits: 1).map {
+                String($0).trimmingCharacters(in: punctuation)
+            }
+            if commaParts.count == 2, !commaParts[1].isEmpty {
+                let givenTokens = commaParts[1].split(separator: " ").map { String($0).trimmingCharacters(in: punctuation) }.filter { !$0.isEmpty }
+                if let given = givenTokens.first {
+                    firstName = given
+                }
+                let natural = "\(commaParts[1]) \(commaParts[0])".trimmingCharacters(in: .whitespaces)
+                if !natural.isEmpty { exactNeedles.append(natural) }
+            }
+        } else {
+            let parts = trimmedName.split(separator: " ").map { String($0).trimmingCharacters(in: punctuation) }.filter { !$0.isEmpty }
+            firstName = parts.first
         }
-        for needle in needles {
+
+        if let first = firstName, first.count >= 3 {
+            exactNeedles.append(first)
+        }
+        for needle in exactNeedles {
             let escaped = NSRegularExpression.escapedPattern(for: needle)
             let pattern = "(?i)(?:@|\\b)\(escaped)\\b"
             if text.range(of: pattern, options: .regularExpression) != nil {
                 return true
             }
         }
+        if let first = firstName, first.count == 2 {
+            let escaped = NSRegularExpression.escapedPattern(for: first)
+            let atPattern = "(?i)@\(escaped)\\b"
+            if text.range(of: atPattern, options: .regularExpression) != nil {
+                return true
+            }
+        }
         return false
+    }
+
+    private static func rawMessagesContainStructuredMention(
+        rawMessages: [[String: Any]],
+        matchingMessageIds: Set<String>,
+        myUserId: String
+    ) -> Bool {
+        guard !myUserId.isEmpty, !matchingMessageIds.isEmpty else { return false }
+        for raw in rawMessages {
+            guard let id = raw["id"] as? String,
+                  matchingMessageIds.contains("teams-msg-\(id)"),
+                  let mentions = raw["mentions"] as? [[String: Any]] else { continue }
+            for mention in mentions {
+                let mentioned = mention["mentioned"] as? [String: Any]
+                let user = mentioned?["user"] as? [String: Any]
+                if let uid = user?["id"] as? String, uid == myUserId {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func newestChannelRootPostId(in rawMessages: [[String: Any]]) -> String? {
+        let rootCandidates: [(id: String, date: Date)] = rawMessages.compactMap { raw in
+            guard let id = raw["id"] as? String, !id.isEmpty else { return nil }
+            if let deleted = raw["deletedDateTime"] as? String, !deleted.isEmpty { return nil }
+            if let replyTo = raw["replyToId"] as? String, !replyTo.isEmpty { return nil }
+            let rawType = (raw["messageType"] as? String)?.lowercased() ?? "message"
+            guard rawType == "message" else { return nil }
+            let date = parseISO8601(raw["createdDateTime"] as? String) ?? .distantPast
+            return (id, date)
+        }
+        return rootCandidates.max(by: { $0.date < $1.date })?.id
     }
 
     public static func buildTeamsThread(
@@ -1639,7 +1730,9 @@ public actor M365MCPClient {
             }
             return Array(messages.suffix(3))
         }()
+        let recentOtherIds = Set(recentOthers.map(\.id))
         let mentionedYou = recentOthers.contains { textMentionsUser($0.body, displayName: myDisplayName) }
+            || rawMessagesContainStructuredMention(rawMessages: rawMessages, matchingMessageIds: recentOtherIds, myUserId: myUserId)
         let asksQuestion = recentOthers.contains {
             let noURL = $0.body.replacingOccurrences(of: "https?://\\S+", with: "", options: .regularExpression)
             return noURL.contains("?")
@@ -1702,7 +1795,7 @@ public actor M365MCPClient {
 
         let recipientType: String
         let recipientTarget: String
-        if meta.otherMemberEmails.isEmpty && meta.topic == nil {
+        if !meta.hasOtherMembers && meta.otherMemberEmails.isEmpty && meta.topic == nil {
             recipientType = "self"
             recipientTarget = "Yourself"
         } else if meta.chatType == "oneOnOne", let firstEmail = meta.otherMemberEmails.first {
@@ -1774,24 +1867,16 @@ public actor M365MCPClient {
         let latestRootPostId: String = {
             // Graph's `reply_to_channel_message` REQUIRES a top-level root post ID (`replyToId == nil`),
             // never a child reply ID (which returns HTTP 400/404).
-            let rootCandidates: [(id: String, date: Date)] = rawMessages.compactMap { raw in
-                guard let id = raw["id"] as? String, !id.isEmpty else { return nil }
-                if let replyTo = raw["replyToId"] as? String, !replyTo.isEmpty {
-                    return nil
-                }
-                let rawType = (raw["messageType"] as? String)?.lowercased() ?? "message"
-                guard rawType == "message" else { return nil }
-                let date = parseISO8601(raw["createdDateTime"] as? String) ?? .distantPast
-                return (id, date)
-            }
-            if let newestRoot = rootCandidates.max(by: { $0.date < $1.date }) {
-                return newestRoot.id
+            if let newestRoot = newestChannelRootPostId(in: rawMessages) {
+                return newestRoot
             }
             return latest.id.replacingOccurrences(of: "teams-msg-", with: "")
         }()
         let youRepliedLast = latest.isFromUser
         let recentOthers = Array(messages.suffix(4)).filter { !$0.isFromUser }
+        let recentOtherIds = Set(recentOthers.map(\.id))
         let mentionedYou = recentOthers.contains { textMentionsUser($0.body, displayName: myDisplayName) }
+            || rawMessagesContainStructuredMention(rawMessages: rawMessages, matchingMessageIds: recentOtherIds, myUserId: myUserId)
         let asksQuestion = recentOthers.contains {
             let noURL = $0.body.replacingOccurrences(of: "https?://\\S+", with: "", options: .regularExpression)
             return noURL.contains("?")
@@ -2076,7 +2161,15 @@ public actor M365MCPClient {
             ]
         }
 
-        let rpcResult = try await sendRPC(method: "tools/call", params: rpcParams)
+        let isReadOnlyOp = op.contains("__list_")
+            || op.contains("__get_")
+            || op.contains("__search_")
+            || op.contains("__resolve_")
+        let rpcResult = try await sendRPC(
+            method: "tools/call",
+            params: rpcParams,
+            allowTransientRetry: isReadOnlyOp
+        )
 
         if (rpcResult["isError"] as? Bool) == true {
             let msg = Self.extractContentText(from: rpcResult) ?? "Microsoft 365 tool error"
@@ -2109,20 +2202,23 @@ public actor M365MCPClient {
                     "protocolVersion": "2025-06-18",
                     "capabilities": [:],
                     "clientInfo": ["name": "Copycat", "version": "0.4.0"]
-                ]
+                ],
+                allowTransientRetry: true
             )
             _ = try? await self.sendNotification(method: "notifications/initialized", params: [:])
 
-            if let toolsRes = try? await self.sendRPC(method: "tools/list", params: [:]),
-               let tools = toolsRes["tools"] as? [[String: Any]] {
-                try Task.checkCancellation()
-                self.setToolStrategy(Self.detectToolStrategy(from: tools))
+            let toolsRes = try await self.sendRPC(method: "tools/list", params: [:], allowTransientRetry: true)
+            guard let tools = toolsRes["tools"] as? [[String: Any]] else {
+                throw M365MCPError.rpcFailed("MCP server returned invalid tools/list payload")
             }
             try Task.checkCancellation()
+            self.setToolStrategy(Self.detectToolStrategy(from: tools))
             self.markInitialized()
         }
         initTask = task
-        defer { initTask = nil }
+        defer {
+            if initTask == task { initTask = nil }
+        }
         try await task.value
     }
 
@@ -2157,7 +2253,14 @@ public actor M365MCPClient {
         return .direct(nameByOp: map)
     }
 
-    private func sendRPC(method: String, params: [String: Any], retriedAuth: Bool = false) async throws -> [String: Any] {
+    private func sendRPC(
+        method: String,
+        params: [String: Any],
+        retriedAuth: Bool = false,
+        retriedSession: Bool = false,
+        allowTransientRetry: Bool = false,
+        transientRetryCount: Int = 0
+    ) async throws -> [String: Any] {
         guard let mcpEndpoint = Self.validateEndpointURL(endpointURLString) else {
             throw M365MCPError.endpointNotConfigured
         }
@@ -2194,10 +2297,76 @@ public actor M365MCPClient {
 
         if http.statusCode == 401 && !retriedAuth {
             try await refreshAccessToken(ifStillMatching: token)
-            if method != "initialize" && method != "tools/list" {
+            if method == "tools/list", mcpSessionId == nil {
+                _ = try await sendRPC(
+                    method: "initialize",
+                    params: [
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": [:],
+                        "clientInfo": ["name": "Copycat", "version": "0.4.0"]
+                    ],
+                    retriedAuth: true,
+                    allowTransientRetry: true
+                )
+                _ = try? await sendNotification(method: "notifications/initialized", params: [:])
+            } else if method != "initialize" && method != "tools/list" {
                 try await ensureInitialized()
             }
-            return try await sendRPC(method: method, params: params, retriedAuth: true)
+            return try await sendRPC(
+                method: method,
+                params: params,
+                retriedAuth: true,
+                retriedSession: retriedSession,
+                allowTransientRetry: allowTransientRetry,
+                transientRetryCount: transientRetryCount
+            )
+        }
+
+        // MCP Streamable HTTP 2025-06-18: HTTP 404 with an existing Mcp-Session-Id means the server expired/restarted the session.
+        if http.statusCode == 404 && !retriedSession && mcpSessionId != nil && method != "initialize" {
+            self.mcpSessionId = nil
+            self.isInitialized = false
+            self.toolStrategy = nil
+            if method == "tools/list" {
+                _ = try await sendRPC(
+                    method: "initialize",
+                    params: [
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": [:],
+                        "clientInfo": ["name": "Copycat", "version": "0.4.0"]
+                    ],
+                    retriedAuth: retriedAuth,
+                    retriedSession: true,
+                    allowTransientRetry: true
+                )
+                _ = try? await sendNotification(method: "notifications/initialized", params: [:])
+            } else {
+                try await ensureInitialized()
+            }
+            return try await sendRPC(
+                method: method,
+                params: params,
+                retriedAuth: retriedAuth,
+                retriedSession: true,
+                allowTransientRetry: allowTransientRetry,
+                transientRetryCount: transientRetryCount
+            )
+        }
+
+        // Bounded retry with Retry-After support on throttling / gateway errors for idempotent reads only.
+        if allowTransientRetry,
+           transientRetryCount < 2,
+           (http.statusCode == 429 || http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 504) {
+            let delaySeconds = Self.retryDelaySeconds(from: http, attempt: transientRetryCount)
+            try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+            return try await sendRPC(
+                method: method,
+                params: params,
+                retriedAuth: retriedAuth,
+                retriedSession: retriedSession,
+                allowTransientRetry: allowTransientRetry,
+                transientRetryCount: transientRetryCount + 1
+            )
         }
 
         guard (200..<300).contains(http.statusCode) else {
@@ -2214,6 +2383,14 @@ public actor M365MCPClient {
             throw M365MCPError.rpcFailed(msg)
         }
         return (envelope["result"] as? [String: Any]) ?? [:]
+    }
+
+    private static func retryDelaySeconds(from http: HTTPURLResponse, attempt: Int) -> Double {
+        if let raw = http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let secs = Double(raw), secs.isFinite {
+            return min(max(secs, 0.5), 10.0)
+        }
+        return attempt == 0 ? 1.0 : 2.5
     }
 
     private func sendNotification(method: String, params: [String: Any]) async throws {
@@ -2372,7 +2549,7 @@ public actor M365MCPClient {
                   let access = json["access_token"] as? String else {
                 // Tokens are deleted only when the server rejects them (RFC 6749 §5.2). An outage must not force a new sign-in.
                 if Self.isRefreshRejected(statusCode: (response as? HTTPURLResponse)?.statusCode, body: data) {
-                    self.signOut()
+                    self.signOutIfRefreshMatches(refresh)
                     throw M365MCPError.notSignedIn
                 }
                 throw M365MCPError.sessionRefreshUnavailable
@@ -2390,8 +2567,15 @@ public actor M365MCPClient {
             self.applyRefreshedTokens(updated)
         }
         refreshTask = task
-        defer { refreshTask = nil }
+        defer {
+            if refreshTask == task { refreshTask = nil }
+        }
         try await task.value
+    }
+
+    private func signOutIfRefreshMatches(_ rejectedRefreshToken: String) {
+        guard !Task.isCancelled, self.tokens?.refreshToken == rejectedRefreshToken else { return }
+        signOut()
     }
 
     /// Whether a failed refresh means the session is over (RFC 6749 §5.2) rather than the server being unavailable.
@@ -2467,22 +2651,95 @@ public actor M365MCPClient {
         return try? Date.ISO8601FormatStyle().parse(str)
     }
 
-    private static func parseGraphEventDate(_ str: String, timeZone: String?) -> Date? {
+    private static let windowsTimeZoneToIANA: [String: String] = [
+        "UTC": "UTC",
+        "GMT": "GMT",
+        "COORDINATED UNIVERSAL TIME": "UTC",
+        "W. EUROPE STANDARD TIME": "Europe/Berlin",
+        "CENTRAL EUROPEAN STANDARD TIME": "Europe/Warsaw",
+        "ROMANCE STANDARD TIME": "Europe/Paris",
+        "CENTRAL EUROPE STANDARD TIME": "Europe/Budapest",
+        "GMT STANDARD TIME": "Europe/London",
+        "GREENWICH STANDARD TIME": "Atlantic/Reykjavik",
+        "FLE STANDARD TIME": "Europe/Helsinki",
+        "GTB STANDARD TIME": "Europe/Athens",
+        "E. EUROPE STANDARD TIME": "Europe/Chisinau",
+        "EASTERN STANDARD TIME": "America/New_York",
+        "CENTRAL STANDARD TIME": "America/Chicago",
+        "MOUNTAIN STANDARD TIME": "America/Denver",
+        "PACIFIC STANDARD TIME": "America/Los_Angeles",
+        "ALASKAN STANDARD TIME": "America/Anchorage",
+        "HAWAIIAN STANDARD TIME": "Pacific/Honolulu",
+        "INDIA STANDARD TIME": "Asia/Kolkata",
+        "SINGAPORE STANDARD TIME": "Asia/Singapore",
+        "TOKYO STANDARD TIME": "Asia/Tokyo",
+        "CHINA STANDARD TIME": "Asia/Shanghai",
+        "AUS EASTERN STANDARD TIME": "Australia/Sydney",
+        "ARABIAN STANDARD TIME": "Asia/Dubai",
+        "E. SOUTH AMERICA STANDARD TIME": "America/Sao_Paulo"
+    ]
+
+    public static func parseGraphEventDate(_ str: String, timeZone: String?) -> Date? {
         if let iso = parseISO8601(str) { return iso }
         // Graph calendar events often return `"2026-12-18T14:00:00.0000000"` without trailing Z
-        let trimmed = str.replacingOccurrences(of: "\\.\\d+$", with: "", options: .regularExpression)
-        if let tz = timeZone?.uppercased(), tz == "UTC" || tz == "GMT" {
-            return parseISO8601(trimmed + "Z")
+        let base = str.split(separator: ".", maxSplits: 1).first.map(String.init) ?? str
+        let resolvedZone: TimeZone = {
+            if let tz = timeZone?.trimmingCharacters(in: .whitespacesAndNewlines), !tz.isEmpty {
+                if let direct = TimeZone(identifier: tz) { return direct }
+                if let iana = windowsTimeZoneToIANA[tz.uppercased()], let mapped = TimeZone(identifier: iana) {
+                    return mapped
+                }
+            }
+            return TimeZone.current
+        }()
+        if resolvedZone.secondsFromGMT() == 0 && (timeZone?.uppercased().contains("UTC") == true || timeZone?.uppercased() == "GMT") {
+            if let utc = parseISO8601(base + "Z") { return utc }
         }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-        if let tz = timeZone, let zone = TimeZone(identifier: tz) {
-            formatter.timeZone = zone
-        } else {
-            formatter.timeZone = TimeZone.current
+        // Pure value-type parsing (zero DateFormatter / regex allocations)
+        let parts = base.split(separator: "T")
+        guard parts.count == 2 else { return nil }
+        let dParts = parts[0].split(separator: "-")
+        let tParts = parts[1].split(separator: ":")
+        guard dParts.count == 3, tParts.count >= 2,
+              let year = Int(dParts[0]), let month = Int(dParts[1]), let day = Int(dParts[2]),
+              let hour = Int(tParts[0]), let minute = Int(tParts[1]) else {
+            return nil
         }
-        return formatter.date(from: trimmed)
+        let second = tParts.count >= 3 ? (Int(tParts[2]) ?? 0) : 0
+        var comps = DateComponents()
+        comps.calendar = Calendar(identifier: .gregorian)
+        comps.timeZone = resolvedZone
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        comps.hour = hour
+        comps.minute = minute
+        comps.second = second
+        return comps.date
+    }
+
+    private enum HTMLStripRegex {
+        static let blocks: [NSRegularExpression] = [
+            "(?is)<head[^>]*>.*?</head>",
+            "(?is)<style[^>]*>.*?</style>",
+            "(?is)<script[^>]*>.*?</script>",
+            "(?is)<title[^>]*>.*?</title>",
+            "(?s)<!--.*?-->"
+        ].compactMap { try? NSRegularExpression(pattern: $0) }
+        static let anchor = try? NSRegularExpression(pattern: "(?is)<a[^>]+href\\s*=\\s*[\"'](https?://[^\"'\\s]+)[\"'][^>]*>(.*?)</a>")
+        static let anyTag = try? NSRegularExpression(pattern: "<[^>]+>")
+        static let br = try? NSRegularExpression(pattern: "(?i)<br\\s*/?>")
+        static let liOpen = try? NSRegularExpression(pattern: "(?i)<li[^>]*>")
+        static let doubleBreakClose = try? NSRegularExpression(pattern: "(?i)</(p|h[1-6]|blockquote|tr)>")
+        static let singleBreakClose = try? NSRegularExpression(pattern: "(?i)</(div|li|section|article|table)>")
+        static let numericEntity = try? NSRegularExpression(pattern: "&#([xX][0-9a-fA-F]+|[0-9]+);")
+        static let multiSpace = try? NSRegularExpression(pattern: "[ \\t]{2,}")
+
+        static func replace(_ regex: NSRegularExpression?, in text: String, with template: String) -> String {
+            guard let regex else { return text }
+            let range = NSRange(location: 0, length: (text as NSString).length)
+            return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
+        }
     }
 
     /// Converts raw Microsoft Graph HTML email bodies into clean, readable prose with clickable Markdown links:
@@ -2491,19 +2748,12 @@ public actor M365MCPClient {
     public static func stripHTML(_ html: String) -> String {
         var text = html
         // Remove non-content blocks & HTML comments (case-insensitive, matching across newlines)
-        let blockPatterns = [
-            "(?is)<head[^>]*>.*?</head>",
-            "(?is)<style[^>]*>.*?</style>",
-            "(?is)<script[^>]*>.*?</script>",
-            "(?is)<title[^>]*>.*?</title>",
-            "(?s)<!--.*?-->"
-        ]
-        for pattern in blockPatterns {
-            text = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        for regex in HTMLStripRegex.blocks {
+            text = HTMLStripRegex.replace(regex, in: text, with: "")
         }
 
         // Preserve meaningful HTTP(S) anchor links as Markdown `[label](url)` before stripping tags
-        if let anchorRegex = try? NSRegularExpression(pattern: "(?is)<a[^>]+href\\s*=\\s*[\"'](https?://[^\"'\\s]+)[\"'][^>]*>(.*?)</a>") {
+        if let anchorRegex = HTMLStripRegex.anchor {
             let nsText = text as NSString
             let matches = anchorRegex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
             if !matches.isEmpty {
@@ -2511,14 +2761,11 @@ public actor M365MCPClient {
                 for match in matches.reversed() {
                     let urlStr = nsText.substring(with: match.range(at: 1))
                         .replacingOccurrences(of: "&amp;", with: "&")
-                    let rawInner = nsText.substring(with: match.range(at: 2))
-                        .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                    let rawInner = HTMLStripRegex.replace(HTMLStripRegex.anyTag, in: nsText.substring(with: match.range(at: 2)), with: "")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     if let swiftRange = Range(match.range, in: mutable) {
                         if rawInner.isEmpty {
                             mutable.replaceSubrange(swiftRange, with: "")
-                        } else if rawInner.hasPrefix("http://") || rawInner.hasPrefix("https://") {
-                            mutable.replaceSubrange(swiftRange, with: "[\(rawInner)](\(urlStr))")
                         } else {
                             mutable.replaceSubrange(swiftRange, with: "[\(rawInner)](\(urlStr))")
                         }
@@ -2529,29 +2776,14 @@ public actor M365MCPClient {
         }
 
         // Convert structural tags to clean line breaks / bullets
-        text = text
-            .replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
-            .replacingOccurrences(of: "(?i)<li[^>]*>", with: "\n• ", options: .regularExpression)
-            .replacingOccurrences(of: "(?i)</(p|h[1-6]|blockquote|tr)>", with: "\n\n", options: .regularExpression)
-            .replacingOccurrences(of: "(?i)</(div|li|section|article|table)>", with: "\n", options: .regularExpression)
-            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        text = HTMLStripRegex.replace(HTMLStripRegex.br, in: text, with: "\n")
+        text = HTMLStripRegex.replace(HTMLStripRegex.liOpen, in: text, with: "\n• ")
+        text = HTMLStripRegex.replace(HTMLStripRegex.doubleBreakClose, in: text, with: "\n\n")
+        text = HTMLStripRegex.replace(HTMLStripRegex.singleBreakClose, in: text, with: "\n")
+        text = HTMLStripRegex.replace(HTMLStripRegex.anyTag, in: text, with: "")
 
-        // Decode common named entities
-        let namedEntities: [(String, String)] = [
-            ("&nbsp;", " "), ("&#160;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"),
-            ("&quot;", "\""), ("&apos;", "'"), ("&#39;", "'"),
-            ("&rsquo;", "’"), ("&lsquo;", "‘"), ("&rdquo;", "”"), ("&ldquo;", "“"),
-            ("&mdash;", "—"), ("&ndash;", "–"), ("&hellip;", "…"),
-            ("&copy;", "©"), ("&reg;", "®"), ("&trade;", "™"), ("&euro;", "€"),
-            ("&auml;", "ä"), ("&ouml;", "ö"), ("&uuml;", "ü"),
-            ("&Auml;", "Ä"), ("&Ouml;", "Ö"), ("&Uuml;", "Ü"), ("&szlig;", "ß")
-        ]
-        for (entity, replacement) in namedEntities {
-            text = text.replacingOccurrences(of: entity, with: replacement)
-        }
-
-        // Decode decimal (`&#8217;`) and hex (`&#x2019;`) numeric HTML entities
-        if let regex = try? NSRegularExpression(pattern: "&#(x[0-9a-fA-F]+|[0-9]+);") {
+        // Decode decimal (`&#8217;`) and hex (`&#x2019;` / `&#X2019;`) numeric HTML entities BEFORE `&amp;`
+        if let regex = HTMLStripRegex.numericEntity {
             let nsText = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
             if !matches.isEmpty {
@@ -2559,7 +2791,7 @@ public actor M365MCPClient {
                 for match in matches.reversed() {
                     let fullRange = match.range
                     let codeStr = nsText.substring(with: match.range(at: 1))
-                    let scalarValue: UInt32? = codeStr.lowercased().hasPrefix("x")
+                    let scalarValue: UInt32? = (codeStr.hasPrefix("x") || codeStr.hasPrefix("X"))
                         ? UInt32(codeStr.dropFirst(), radix: 16)
                         : UInt32(codeStr, radix: 10)
                     if let scalarValue, let scalar = UnicodeScalar(scalarValue),
@@ -2569,6 +2801,21 @@ public actor M365MCPClient {
                 }
                 text = mutable
             }
+        }
+
+        // Decode common named entities (`&amp;` LAST so `&amp;lt;` decodes once to `&lt;`, never `<`)
+        let namedEntities: [(String, String)] = [
+            ("&nbsp;", " "), ("&#160;", " "), ("&lt;", "<"), ("&gt;", ">"),
+            ("&quot;", "\""), ("&apos;", "'"), ("&#39;", "'"),
+            ("&rsquo;", "’"), ("&lsquo;", "‘"), ("&rdquo;", "”"), ("&ldquo;", "“"),
+            ("&mdash;", "—"), ("&ndash;", "–"), ("&hellip;", "…"),
+            ("&copy;", "©"), ("&reg;", "®"), ("&trade;", "™"), ("&euro;", "€"),
+            ("&auml;", "ä"), ("&ouml;", "ö"), ("&uuml;", "ü"),
+            ("&Auml;", "Ä"), ("&Ouml;", "Ö"), ("&Uuml;", "Ü"), ("&szlig;", "ß"),
+            ("&amp;", "&")
+        ]
+        for (entity, replacement) in namedEntities {
+            text = text.replacingOccurrences(of: entity, with: replacement)
         }
 
         // Normalize lines, drop zero-width chars, and strip repetitive enterprise external-mail CAUTION banners
@@ -2588,8 +2835,8 @@ public actor M365MCPClient {
                 || lower == "[external]" {
                 continue
             }
-            // Collapse multiple spaces inside a line
-            let squashed = trimmed.replacingOccurrences(of: "[ \\t]{2,}", with: " ", options: .regularExpression)
+            // Collapse multiple spaces inside a line using cached static regex
+            let squashed = HTMLStripRegex.replace(HTMLStripRegex.multiSpace, in: trimmed, with: " ")
             if squashed.isEmpty {
                 if cleanedLines.last != "" {
                     cleanedLines.append("")

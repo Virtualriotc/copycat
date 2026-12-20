@@ -168,14 +168,27 @@ struct ScheduledMessageBanner: View {
     let message: ScheduledMessage
     @Environment(\.dream) private var p
 
+    private var scheduleLeadLabel: String {
+        let time = SendLater.label(for: message.sendAt)
+        switch message.content {
+        case .compose(let draft) where draft.isForward:
+            return "Forwards to \(message.recipient) \(time)"
+        case .forward:
+            return "Forwards to \(message.recipient) \(time)"
+        default:
+            return "Sends \(time)"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "clock")
                 .font(.system(size: 11))
                 .foregroundStyle(p.accentText)
-            Text("Sends \(SendLater.label(for: message.sendAt))")
+            Text(scheduleLeadLabel)
                 .font(DreamFont.sans(12, weight: .medium))
                 .foregroundStyle(p.text)
+                .lineLimit(1)
             Text(message.text)
                 .font(DreamFont.sans(12))
                 .foregroundStyle(p.dim)
@@ -203,6 +216,9 @@ private struct ScheduledMessageButtons: View {
                 .help("Take it off the schedule and edit it")
             Button("Send now") { Task { await controller.sendScheduledMessageNow(id: message.id) } }
                 .foregroundStyle(p.accentText)
+            Button("Cancel") { Task { await controller.cancelScheduledMessage(id: message.id) } }
+                .foregroundStyle(p.faint)
+                .help("Cancel this scheduled message")
         }
         .font(DreamFont.sans(12, weight: .medium))
         .buttonStyle(DreamPressButtonStyle())

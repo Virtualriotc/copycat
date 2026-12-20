@@ -192,7 +192,7 @@ final class KeyboardRouter {
             return true
         }
         if flags == [.command, .shift] && chars == "f" && !controller.hasAnyModalOpen {
-            if controller.destination == .inbox || controller.isSplitChannelDestination {
+            if controller.destination == .inbox || controller.destination == .outlook {
                 controller.openForwardCompose()
                 return true
             }
@@ -386,7 +386,7 @@ final class KeyboardRouter {
             }
             return false
         case "/":
-            if controller.destination == .inbox || controller.isSplitChannelDestination {
+            if (controller.destination == .inbox && controller.openThreadId == nil) || controller.isSplitChannelDestination {
                 controller.toggleInlineFilter()
                 return true
             }

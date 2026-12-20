@@ -35,7 +35,7 @@ You can also type plain-English requests right inside **`⌘⇧U`** (for example
 Want deeper layout or workflow changes beyond live tokens (e.g., reordering columns, hiding pills, adding custom badges)?
 
 1. Press **`⌘⇧U`** in Copycat and describe what you want.
-2. Click **Ask Maintainer Agent (`⌘↵`)**:
+2. Click **Ask Maintainer Agent** (or **Copy Agent Prompt** if Copycat is not registered in Orca):
    - If you have Copycat cloned and registered in **Orca**, Copycat automatically spins up an isolated git worktree agent with the exact file map and verification commands (`./scripts/test.sh && ./scripts/bundle-app.sh`).
    - Otherwise, Copycat copies a complete, self-contained Maintainer Agent prompt to your clipboard so you can paste it straight into **Claude Code**, **Codex**, **Cursor**, or **Antigravity**.
 

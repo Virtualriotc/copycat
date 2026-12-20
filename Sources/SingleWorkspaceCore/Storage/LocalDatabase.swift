@@ -375,7 +375,7 @@ public actor LocalDatabase {
                             s.bucket = prev.bucket
                             s.replyState = prev.replyState
                             s.hiddenReason = prev.hiddenReason
-                            if let prevBadge = prev.whyBadge, prevBadge == "Snooze ended" {
+                            if let prevBadge = prev.whyBadge, prevBadge == "Snooze ended" || prevBadge == "Follow-up" {
                                 s.whyBadge = prevBadge
                             }
                             if prev.replyState == .youReplied {
@@ -723,7 +723,9 @@ public actor LocalDatabase {
             }
             return recent
         }
-        let matchExpr = cleaned.map { "\($0)*" }.joined(separator: " ")
+        let matchExpr = cleaned
+            .map { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"*" }
+            .joined(separator: " ")
         let scopeFilter = includePersonal ? "" : "AND t.scope = 'work'"
         let cols = Self.summaryColumnsSQL
             .components(separatedBy: ",")
@@ -789,7 +791,7 @@ public actor LocalDatabase {
 
     public func updateBucket(threadId: String, bucket: InboxBucket, hiddenReason: String? = nil, markRead: Bool = true) throws {
         guard let db else { return }
-        let sql = "UPDATE threads SET bucket = ?, hidden_reason = ?, snooze_until = NULL, is_unread = CASE WHEN ? = 1 THEN 0 ELSE is_unread END WHERE id = ?;"
+        let sql = "UPDATE threads SET bucket = ?, hidden_reason = ?, snooze_until = NULL, why_badge = CASE WHEN why_badge IN ('Snooze ended', 'Follow-up') THEN NULL ELSE why_badge END, is_unread = CASE WHEN ? = 1 THEN 0 ELSE is_unread END WHERE id = ?;"
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -804,6 +806,22 @@ public actor LocalDatabase {
         }
     }
 
+    public func markFollowUp(threadId: String) throws {
+        guard let db else { return }
+        let sql = "UPDATE threads SET bucket = 'needs_you', hidden_reason = NULL, snooze_until = NULL, why_badge = 'Follow-up' WHERE id = ?;"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        bindText(stmt, 1, threadId)
+        _ = sqlite3_step(stmt)
+    }
+
+    public func dismissFollowUpReminders() throws {
+        guard let db else { return }
+        let sql = "UPDATE threads SET bucket = 'in_progress', why_badge = NULL WHERE why_badge = 'Follow-up' AND bucket = 'needs_you' AND reply_state = 'you_replied';"
+        try Self.execRaw(db: db, sql: sql)
+    }
+
     public func updateReplyState(
         threadId: String,
         replyState: ReplyState,
@@ -813,8 +831,8 @@ public actor LocalDatabase {
     ) throws {
         guard let db else { return }
         let sql = preview != nil
-            ? "UPDATE threads SET reply_state = ?, bucket = ?, preview = ?, snooze_until = NULL, is_unread = 0, updated_at = ? WHERE id = ?;"
-            : "UPDATE threads SET reply_state = ?, bucket = ?, snooze_until = NULL, is_unread = 0 WHERE id = ?;"
+            ? "UPDATE threads SET reply_state = ?, bucket = ?, preview = ?, snooze_until = NULL, why_badge = CASE WHEN why_badge IN ('Snooze ended', 'Follow-up') THEN NULL ELSE why_badge END, is_unread = 0, updated_at = ? WHERE id = ?;"
+            : "UPDATE threads SET reply_state = ?, bucket = ?, snooze_until = NULL, why_badge = CASE WHEN why_badge IN ('Snooze ended', 'Follow-up') THEN NULL ELSE why_badge END, is_unread = 0 WHERE id = ?;"
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
@@ -907,12 +925,26 @@ public actor LocalDatabase {
 
     public func updateMessageBody(messageId: String, body: String) throws {
         guard let db else { return }
+        var threadId: String?
+        do {
+            var lookup: OpaquePointer?
+            defer { sqlite3_finalize(lookup) }
+            if sqlite3_prepare_v2(db, "SELECT thread_id FROM messages WHERE id = ? LIMIT 1;", -1, &lookup, nil) == SQLITE_OK, let lookup {
+                bindText(lookup, 1, messageId)
+                if sqlite3_step(lookup) == SQLITE_ROW {
+                    threadId = colText(lookup, 0)
+                }
+            }
+        }
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(db, "UPDATE messages SET body = ? WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
         bindText(stmt, 1, body)
         bindText(stmt, 2, messageId)
         _ = sqlite3_step(stmt)
+        if let threadId {
+            try? rebuildFTSForThread(db: db, threadId: threadId)
+        }
     }
 
     public func replaceMessages(threadId: String, messages: [MessageItem]) throws {
@@ -928,6 +960,7 @@ public actor LocalDatabase {
             for reply in preservedLocalReplies {
                 try insertMessage(db: db, msg: reply)
             }
+            try rebuildFTSForThread(db: db, threadId: threadId)
             try Self.execRaw(db: db, sql: "COMMIT;")
         } catch {
             try? Self.execRaw(db: db, sql: "ROLLBACK;")
@@ -1115,6 +1148,7 @@ public actor LocalDatabase {
             sqlite3_bind_double(stmt, 2, msg.timestamp.timeIntervalSince1970)
             bindText(stmt, 3, msg.threadId)
             _ = sqlite3_step(stmt)
+            try rebuildFTSForThread(db: db, threadId: msg.threadId)
             try Self.execRaw(db: db, sql: "COMMIT;")
         } catch {
             try? Self.execRaw(db: db, sql: "ROLLBACK;")
@@ -1631,23 +1665,65 @@ public actor LocalDatabase {
     }
 
     private func rebuildFTSRow(db: OpaquePointer, detail: ThreadDetail) throws {
+        try writeFTSRow(
+            db: db,
+            threadId: detail.id,
+            title: detail.summary.title,
+            senderName: detail.summary.senderName,
+            channelOrWorkspace: detail.summary.projectName ?? detail.summary.channelOrWorkspace ?? "",
+            preview: detail.summary.preview,
+            joinedBody: detail.messages.map(\.body).joined(separator: " ")
+        )
+    }
+
+    private func rebuildFTSForThread(db: OpaquePointer, threadId: String) throws {
+        var metaStmt: OpaquePointer?
+        defer { sqlite3_finalize(metaStmt) }
+        let metaSQL = "SELECT title, sender_name, project_name, channel_or_workspace, preview FROM threads WHERE id = ? LIMIT 1;"
+        guard sqlite3_prepare_v2(db, metaSQL, -1, &metaStmt, nil) == SQLITE_OK, let metaStmt else { return }
+        bindText(metaStmt, 1, threadId)
+        guard sqlite3_step(metaStmt) == SQLITE_ROW else { return }
+        let title = colText(metaStmt, 0) ?? ""
+        let sender = colText(metaStmt, 1) ?? ""
+        let channel = colText(metaStmt, 2) ?? colText(metaStmt, 3) ?? ""
+        let preview = colText(metaStmt, 4) ?? ""
+        let msgs = (try? fetchMessages(db: db, threadId: threadId)) ?? []
+        try writeFTSRow(
+            db: db,
+            threadId: threadId,
+            title: title,
+            senderName: sender,
+            channelOrWorkspace: channel,
+            preview: preview,
+            joinedBody: msgs.map(\.body).joined(separator: " ")
+        )
+    }
+
+    private func writeFTSRow(
+        db: OpaquePointer,
+        threadId: String,
+        title: String,
+        senderName: String,
+        channelOrWorkspace: String,
+        preview: String,
+        joinedBody: String
+    ) throws {
         var del: OpaquePointer?
         defer { sqlite3_finalize(del) }
         if sqlite3_prepare_v2(db, "DELETE FROM threads_fts WHERE thread_id = ?;", -1, &del, nil) == SQLITE_OK, let del {
-            bindText(del, 1, detail.id)
+            bindText(del, 1, threadId)
             _ = sqlite3_step(del)
         }
 
-        let joinedBody = detail.messages.map(\.body).joined(separator: " ")
         var ins: OpaquePointer?
         defer { sqlite3_finalize(ins) }
         let sql = "INSERT INTO threads_fts (thread_id, title, sender_name, channel_or_workspace, preview, body) VALUES (?,?,?,?,?,?);"
         guard sqlite3_prepare_v2(db, sql, -1, &ins, nil) == SQLITE_OK, let ins else { return }
-        bindText(ins, 1, detail.id)
-        bindText(ins, 2, detail.summary.title)
-        bindText(ins, 3, detail.summary.senderName)
-        bindText(ins, 4, detail.summary.projectName ?? detail.summary.channelOrWorkspace ?? "")
-        bindText(ins, 5, detail.summary.preview)
+        bindText(ins, 1, threadId)
+        bindText(ins, 2, title)
+        bindText(ins, 3, senderName)
+        bindText(ins, 4, channelOrWorkspace)
+        bindText(ins, 5, preview)
         bindText(ins, 6, joinedBody)
         _ = sqlite3_step(ins)
     }

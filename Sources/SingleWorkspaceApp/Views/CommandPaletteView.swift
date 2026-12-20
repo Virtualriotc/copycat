@@ -112,7 +112,7 @@ struct CommandPaletteView: View {
                 controller.closePalette()
                 controller.selectOutlookView()
             },
-            PaletteCommand(id: "cmd-agents", label: "Go to Agents (grouped by project)", hotkey: "⌘4") {
+            PaletteCommand(id: "cmd-agents", label: "Go to Agents", hotkey: "⌘4") {
                 controller.closePalette()
                 controller.selectAgentsView()
             },
@@ -175,7 +175,7 @@ struct CommandPaletteView: View {
             ])
         }
 
-        if onThreadSurface {
+        if (controller.destination == .inbox && controller.openThreadId == nil) || controller.isSplitChannelDestination {
             all.append(PaletteCommand(id: "cmd-filter", label: "Filter current view", hotkey: "/") {
                 controller.closePalette()
                 controller.toggleInlineFilter()

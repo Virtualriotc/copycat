@@ -422,16 +422,20 @@ struct RichMessageBodyView: View {
         }
     }
 
+    private static let quotedReplyRegexes: [NSRegularExpression] = [
+        "(?m)^-{3,}\\s*Original Message\\s*-{3,}",
+        "(?m)^On\\s.+wrote:\\s*$",
+        "(?m)^From:\\s+.+\\n{1,2}(?:Sent|Date):\\s+.+",
+        "(?m)^Von:\\s+.+\\n{1,2}(?:Gesendet|Datum):\\s+.+"
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     private static func splitQuotedReply(_ text: String) -> (main: String, quoted: String?) {
-        let patterns = [
-            "(?m)^-{3,}\\s*Original Message\\s*-{3,}",
-            "(?m)^On\\s.+wrote:\\s*$",
-            "(?m)^From:\\s+.+\\nSent:\\s+.+",
-            "(?m)^Von:\\s+.+\\nGesendet:\\s+.+"
-        ]
+        let nsText = text as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
         var earliest: String.Index? = nil
-        for pattern in patterns {
-            if let r = text.range(of: pattern, options: .regularExpression) {
+        for regex in quotedReplyRegexes {
+            if let match = regex.firstMatch(in: text, range: fullRange),
+               let r = Range(match.range, in: text) {
                 if earliest == nil || r.lowerBound < earliest! {
                     earliest = r.lowerBound
                 }

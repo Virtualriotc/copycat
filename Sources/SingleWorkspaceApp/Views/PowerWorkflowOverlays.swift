@@ -55,8 +55,18 @@ struct SnoozeOverlay: View {
                 .overlay(alignment: .bottom) { Rectangle().fill(p.lineSubtle).frame(height: 1) }
 
                 VStack(spacing: 2) {
-                    ForEach(SnoozePreset.allCases) { preset in
-                        let wake = preset.wakeDate()
+                    let offeredPresets: [(preset: SnoozePreset, wake: Date)] = {
+                        var seen = Set<Int>()
+                        return SnoozePreset.allCases.compactMap { preset in
+                            let wake = preset.wakeDate()
+                            let bucketMin = Int(wake.timeIntervalSince1970 / 60)
+                            guard seen.insert(bucketMin).inserted else { return nil }
+                            return (preset, wake)
+                        }
+                    }()
+                    ForEach(offeredPresets, id: \.preset.id) { entry in
+                        let preset = entry.preset
+                        let wake = entry.wake
                         let isHovered = hoveredId == preset.id
                         Button {
                             Task { await controller.snoozeThread(targetRow.id, preset: preset) }
@@ -1172,12 +1182,14 @@ struct FluidUICustomizerOverlay: View {
                                 controller.applyFluidUI(next)
                             }
                         }
-                        segChip(
-                            controller.fluidUI.translucentSidebar ? "Translucent" : "Solid",
-                            active: controller.fluidUI.translucentSidebar
-                        ) {
+                        segChip("Translucent", active: controller.fluidUI.translucentSidebar) {
                             var next = controller.fluidUI
-                            next.translucentSidebar.toggle()
+                            next.translucentSidebar = true
+                            controller.applyFluidUI(next)
+                        }
+                        segChip("Solid", active: !controller.fluidUI.translucentSidebar) {
+                            var next = controller.fluidUI
+                            next.translucentSidebar = false
                             controller.applyFluidUI(next)
                         }
                     }
@@ -1233,9 +1245,8 @@ struct FluidUICustomizerOverlay: View {
                         Button("Apply Live") {
                             let applied = controller.applyFluidPrompt(requestText)
                             if applied.isEmpty {
-                                controller.showToast(ToastPayload(message: "Needs code edit — click Ask Maintainer Agent to apply locally"))
-                            } else {
-                                requestText = ""
+                                let actionLabel = hasCopycatRepoInOrca ? "Ask Maintainer Agent" : "Copy Agent Prompt"
+                                controller.showToast(ToastPayload(message: "Needs a code edit — click \(actionLabel)"))
                             }
                         }
                         .font(DreamFont.sans(12, weight: .medium))

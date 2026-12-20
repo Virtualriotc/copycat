@@ -974,4 +974,142 @@ struct CoreTests {
         #expect(!SafeURL.isAllowedProseLink(URL(string: "file:///System/Applications/Calculator.app")!))
         #expect(!SafeURL.isAllowedProseLink(URL(string: "smb://10.0.0.1/leak")!))
     }
+
+    @Test("FTS5 quotes Boolean keywords (OR/AND/NOT) and re-indexes hydrated bodies & appended replies")
+    func ftsBooleanSafetyAndHydratedIndexing() async throws {
+        let db = try LocalDatabase(path: ":memory:")
+        let now = Date(timeIntervalSince1970: 1_760_050_000)
+        let mail = ThreadDetail(
+            summary: InboxRowSummary(
+                id: "outlook-live-fts1",
+                source: .outlook,
+                scope: .work,
+                bucket: .needsYou,
+                replyState: .needsYourReply,
+                priority: .medium,
+                isUnread: true,
+                senderName: "Alex Rivera",
+                title: "Release checklist",
+                preview: "Short preview only",
+                updatedAt: now,
+                externalId: "AAMkFTS1"
+            ),
+            whereLabel: "Outlook",
+            messages: [
+                MessageItem(id: "m-fts1", threadId: "outlook-live-fts1", authorName: "Alex Rivera", isFromUser: false, body: "Short preview only", timestamp: now)
+            ]
+        )
+        try await db.upsertThreads([mail], preserveUserBucket: false, pruneSource: nil)
+
+        // Hydrate full body -> MUST immediately become searchable in FTS5, including uppercase Boolean operators
+        try await db.updateMessageBody(messageId: "m-fts1", body: "DO NOT MERGE until canary OR rollback checks pass")
+        let notHits = try await db.searchFTS(query: "DO NOT MERGE")
+        #expect(notHits.map(\.id) == ["outlook-live-fts1"])
+        let orHits = try await db.searchFTS(query: "canary OR rollback")
+        #expect(orHits.map(\.id) == ["outlook-live-fts1"])
+
+        // Append reply -> MUST immediately become searchable in FTS5
+        try await db.appendMessage(
+            MessageItem(id: "m-fts2", threadId: "outlook-live-fts1", authorName: "You", isFromUser: true, body: "Confirmed ZanzibarToken42 ready", timestamp: now.addingTimeInterval(60))
+        )
+        let replyHits = try await db.searchFTS(query: "ZanzibarToken42")
+        #expect(replyHits.map(\.id) == ["outlook-live-fts1"])
+    }
+
+    @Test("M365 parser fixes: entity order, Windows TZs, guest 1:1 chats, AD/structured mentions & OSC terminal stripping")
+    func m365AndOrcaHardening() {
+        // 1. `&amp;` decoded LAST so escaped HTML never double-decodes; uppercase `&#X...;` supported
+        let stripped = M365MCPClient.stripHTML("<p>Code: &amp;lt;div&amp;gt; &amp;#39; and quote &#X2019;ok&#x2019;</p>")
+        #expect(stripped.contains("&lt;div&gt;"))
+        #expect(!stripped.contains("<div>"))
+        #expect(stripped.contains("&#39;"))
+        #expect(stripped.contains("’ok’"))
+
+        // 2. Windows timezone mapping in Graph calendar dates
+        let berlin = M365MCPClient.parseGraphEventDate("2026-12-18T14:00:00.0000000", timeZone: "W. Europe Standard Time")
+        let nyc = M365MCPClient.parseGraphEventDate("2026-12-18T14:00:00.0000000", timeZone: "Eastern Standard Time")
+        #expect(berlin != nil && nyc != nil)
+        if let berlin, let nyc {
+            // 14:00 Berlin (UTC+1) vs 14:00 New York (UTC-5) differ by 6 hours (21600s)
+            #expect(Int(nyc.timeIntervalSince(berlin)) == 21_600)
+        }
+
+        // 3. External/guest 1:1 chat with nil email MUST NOT be misclassified as recipientType == "self"
+        let guestMeta = M365MCPClient.extractChatMeta(
+            chat: [
+                "id": "19:guest-1on1",
+                "chatType": "oneOnOne",
+                "members": [
+                    ["userId": "me-1", "displayName": "Jordan Lee", "email": "jordan@example.com"],
+                    ["userId": "ext-9", "displayName": "External Partner"]
+                ]
+            ],
+            myUserId: "me-1",
+            myEmail: "jordan@example.com"
+        )
+        #expect(guestMeta.hasOtherMembers == true)
+        let guestThread = M365MCPClient.buildTeamsThread(
+            meta: guestMeta,
+            rawMessages: [[
+                "id": "msg-1",
+                "createdDateTime": "2026-12-18T12:00:00Z",
+                "from": ["user": ["id": "ext-9", "displayName": "External Partner"]],
+                "readableText": "Can we sync tomorrow?"
+            ]],
+            myUserId: "me-1",
+            myDisplayName: "Jordan Lee"
+        )
+        #expect(guestThread?.summary.recipientType != "self")
+
+        // 4. AD "Last, First" & 2-char @mention + Graph structured mentions + skip deleted/system messages
+        #expect(M365MCPClient.textMentionsUser("Hey @Maya can you review?", displayName: "Chen, Maya"))
+        #expect(M365MCPClient.textMentionsUser("Ping @Li on this", displayName: "Li Wei"))
+        #expect(!M365MCPClient.textMentionsUser("We should list items", displayName: "Li Wei"))
+
+        let largeMeta = M365MCPClient.extractChatMeta(
+            chat: [
+                "id": "19:large-chat",
+                "chatType": "group",
+                "topic": "Engineering",
+                "members": (0..<8).map { ["userId": "u-\($0)", "displayName": "Member \($0)", "email": "m\($0)@example.com"] }
+            ],
+            myUserId: "me-99",
+            myEmail: "me@example.com"
+        )
+        let mentionedThread = M365MCPClient.buildTeamsThread(
+            meta: largeMeta,
+            rawMessages: [
+                [
+                    "id": "sys-1",
+                    "messageType": "systemEventMessage",
+                    "createdDateTime": "2026-12-18T11:59:00Z",
+                    "readableText": "Someone joined"
+                ],
+                [
+                    "id": "del-1",
+                    "deletedDateTime": "2026-12-18T12:05:00Z",
+                    "createdDateTime": "2026-12-18T12:00:00Z",
+                    "readableText": "Deleted text"
+                ],
+                [
+                    "id": "m-structured",
+                    "createdDateTime": "2026-12-18T12:01:00Z",
+                    "from": ["user": ["id": "u-1", "displayName": "Member 1"]],
+                    "readableText": "Tagging you here",
+                    "mentions": [["mentioned": ["user": ["id": "me-99", "displayName": "Jordan"]]]]
+                ]
+            ],
+            myUserId: "me-99",
+            myDisplayName: "Unrelated Alias"
+        )
+        #expect(mentionedThread?.messages.count == 1)
+        #expect(mentionedThread?.summary.bucket == .needsYou)
+        #expect(mentionedThread?.summary.whyBadge == "Mentioned")
+
+        // 5. OrcaBridge.cleanTerminalTail strips OSC 8 hyperlinks and OSC 133 shell prompts
+        let cleanedTail = OrcaBridge.cleanTerminalTail([
+            "\u{001B}]133;A\u{0007}\u{001B}[32mPASS\u{001B}[0m \u{001B}]8;;https://example.com\u{0007}report.html\u{001B}]8;;\u{0007}   "
+        ])
+        #expect(cleanedTail == "PASS report.html")
+    }
 }

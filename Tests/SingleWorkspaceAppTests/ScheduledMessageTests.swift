@@ -235,4 +235,46 @@ final class ScheduledMessageTests {
         #expect(palette.fluid.fontFamily == .mono)
         #expect(palette.fluid.textScale == .large)
     }
+
+    @Test("Cancel scheduled message, deleted-thread fallback on Edit, inline filter thread guard & manual Catch-Up label")
+    func scheduledCancelFallbackAndUXGuards() async throws {
+        let controller = try await launch()
+
+        // 1. Cancel scheduled message removes it cleanly
+        var draft = ComposeDraft()
+        draft.to = "sam@example.com"
+        draft.body = "Cancel me"
+        controller.scheduledMessages = [
+            ScheduledMessage(id: "sched-cancel", recipient: "sam@example.com", content: .compose(draft), sendAt: Date().addingTimeInterval(600))
+        ]
+        await controller.cancelScheduledMessage(id: "sched-cancel")
+        #expect(controller.scheduledMessages.isEmpty)
+
+        // 2. Editing a scheduled reply whose original thread was deleted opens it in Compose instead of stranding text
+        controller.scheduledMessages = [
+            ScheduledMessage(
+                id: "sched-deleted-reply",
+                recipient: "Alex Rivera",
+                content: .reply(threadId: "outlook-deleted-999", text: "Rescued reply text", replyAll: false),
+                sendAt: Date().addingTimeInterval(600)
+            )
+        ]
+        await controller.editScheduledMessage(id: "sched-deleted-reply")
+        #expect(controller.isComposeOpen)
+        #expect(controller.composeDraft.body == "Rescued reply text")
+        controller.closeCompose()
+
+        // 3. Inline filter `/` must not toggle invisibly when a thread is open inside All Inbox
+        controller.selectInboxRoot()
+        await controller.openThread(id: maya)
+        controller.toggleInlineFilter()
+        #expect(!controller.inlineFilterActive)
+
+        // 4. Manual 24-hour Catch-Up marks `isManualLastDay` so header says "Last 24 hours"
+        controller.openLastDayCatchUp()
+        #expect(controller.catchUp.isOpen)
+        #expect(controller.catchUp.isManualLastDay)
+        controller.catchUp.close()
+        #expect(!controller.catchUp.isManualLastDay)
+    }
 }

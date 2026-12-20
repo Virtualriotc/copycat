@@ -129,6 +129,16 @@ public actor OrcaBridge {
     private let cliCandidates: [String]
     private let commandTimeoutSeconds: Double
     private let worktreeTimeoutSeconds: Double
+    private var wasRuntimeRunning: Bool = false
+    private var cachedProjects: [OrcaProjectGroup] = []
+    private var cachedGates: [OrcaDecisionGate] = []
+    private var cachedAutomations: [OrcaAutomationSummary] = []
+    private var lastSlowListFetchAt: Date?
+    private let slowListTTLSeconds: TimeInterval = 60
+
+    public func invalidateDiscoveryCache() {
+        lastSlowListFetchAt = nil
+    }
 
     /// - Parameter worktreeTimeoutSeconds: creating a worktree checks out files and runs setup hooks, so it gets far longer than a query.
     public init(commandTimeoutSeconds: Double = 5.0, worktreeTimeoutSeconds: Double = 120.0, cliPath: String? = nil) {
@@ -158,9 +168,12 @@ public actor OrcaBridge {
         return nil
     }
 
-    /// Concurrently queries Orca's live repos, worktree agents, and terminal handles.
-    public func discoverLiveSnapshot() async -> OrcaDiscoverySnapshot {
+    /// Queries Orca's live repos, worktree agents, and terminal handles with adaptive polling:
+    /// - When Orca is closed, probes `worktree ps` alone instead of booting 5 concurrent Electron/Node CLIs.
+    /// - When Orca is running, caches slow-changing lists (`repo`, `gate-list`, `automations`) for 60s.
+    public func discoverLiveSnapshot(forceRefreshSlowLists: Bool = false) async -> OrcaDiscoverySnapshot {
         guard let cli = resolvedCLIPath() else {
+            wasRuntimeRunning = false
             return OrcaDiscoverySnapshot(
                 cliAvailable: false,
                 runtimeRunning: false,
@@ -170,18 +183,68 @@ public actor OrcaBridge {
             )
         }
 
-        async let reposRes = runProcess(executable: cli, arguments: ["repo", "list", "--json"])
-        async let psRes = runProcess(executable: cli, arguments: ["worktree", "ps", "--json"])
-        async let termRes = runProcess(executable: cli, arguments: ["terminal", "list", "--json"])
-        async let gatesRes = runProcess(executable: cli, arguments: ["orchestration", "gate-list", "--json"])
-        async let autoRes = runProcess(executable: cli, arguments: ["automations", "list", "--json"])
+        let psOut: ProcessOutput
+        let termOut: ProcessOutput
+        var needSlowRefresh = forceRefreshSlowLists
+            || lastSlowListFetchAt == nil
+            || Date().timeIntervalSince(lastSlowListFetchAt!) >= slowListTTLSeconds
 
-        let (reposOut, psOut, termOut, gatesOut, autoOut) = await (reposRes, psRes, termRes, gatesRes, autoRes)
+        var reposOut: ProcessOutput?
+        var gatesOut: ProcessOutput?
+        var autoOut: ProcessOutput?
+
+        if !wasRuntimeRunning {
+            // Probe Orca daemon with a single lightweight call first so closed Orca never spawns 5 Node/Electron VMs.
+            psOut = await runProcess(executable: cli, arguments: ["worktree", "ps", "--json"])
+            guard let probeJSON = Self.extractJSONObject(from: psOut.stdout),
+                  (probeJSON["ok"] as? Bool) == true else {
+                let errDetail = Self.extractErrorMessage(from: psOut.stdout) ?? "Orca app is not running"
+                wasRuntimeRunning = false
+                lastSlowListFetchAt = nil
+                return OrcaDiscoverySnapshot(
+                    cliAvailable: true,
+                    runtimeRunning: false,
+                    projects: [],
+                    sessions: [],
+                    errorMessage: errDetail
+                )
+            }
+            needSlowRefresh = true
+            async let tRes = runProcess(executable: cli, arguments: ["terminal", "list", "--json"])
+            async let rRes = runProcess(executable: cli, arguments: ["repo", "list", "--json"])
+            async let gRes = runProcess(executable: cli, arguments: ["orchestration", "gate-list", "--json"])
+            async let aRes = runProcess(executable: cli, arguments: ["automations", "list", "--json"])
+            let (t, r, g, a) = await (tRes, rRes, gRes, aRes)
+            termOut = t
+            reposOut = r
+            gatesOut = g
+            autoOut = a
+        } else if needSlowRefresh {
+            async let pRes = runProcess(executable: cli, arguments: ["worktree", "ps", "--json"])
+            async let tRes = runProcess(executable: cli, arguments: ["terminal", "list", "--json"])
+            async let rRes = runProcess(executable: cli, arguments: ["repo", "list", "--json"])
+            async let gRes = runProcess(executable: cli, arguments: ["orchestration", "gate-list", "--json"])
+            async let aRes = runProcess(executable: cli, arguments: ["automations", "list", "--json"])
+            let (p, t, r, g, a) = await (pRes, tRes, rRes, gRes, aRes)
+            psOut = p
+            termOut = t
+            reposOut = r
+            gatesOut = g
+            autoOut = a
+        } else {
+            async let pRes = runProcess(executable: cli, arguments: ["worktree", "ps", "--json"])
+            async let tRes = runProcess(executable: cli, arguments: ["terminal", "list", "--json"])
+            let (p, t) = await (pRes, tRes)
+            psOut = p
+            termOut = t
+        }
 
         guard let psJSON = Self.extractJSONObject(from: psOut.stdout),
               (psJSON["ok"] as? Bool) == true,
               let psResult = psJSON["result"] as? [String: Any] else {
             let errDetail = Self.extractErrorMessage(from: psOut.stdout) ?? "Orca app is not running"
+            wasRuntimeRunning = false
+            lastSlowListFetchAt = nil
             return OrcaDiscoverySnapshot(
                 cliAvailable: true,
                 runtimeRunning: false,
@@ -191,22 +254,27 @@ public actor OrcaBridge {
             )
         }
 
-        let projects = Self.parseProjects(from: reposOut.stdout)
+        wasRuntimeRunning = true
+        if needSlowRefresh, let reposOut, let gatesOut, let autoOut {
+            cachedProjects = Self.parseProjects(from: reposOut.stdout)
+            cachedGates = Self.parseDecisionGates(from: gatesOut.stdout)
+            cachedAutomations = Self.parseAutomations(from: autoOut.stdout)
+            lastSlowListFetchAt = Date()
+        }
+
         let terminalMeta = Self.parseTerminalIndex(from: termOut.stdout)
         let sessions = Self.parseSessions(
             worktrees: psResult["worktrees"] as? [[String: Any]] ?? [],
             terminalIndex: terminalMeta
         )
-        let gates = Self.parseDecisionGates(from: gatesOut.stdout)
-        let automations = Self.parseAutomations(from: autoOut.stdout)
 
         return OrcaDiscoverySnapshot(
             cliAvailable: true,
             runtimeRunning: true,
-            projects: projects,
+            projects: cachedProjects,
             sessions: sessions,
-            gates: gates,
-            automations: automations,
+            gates: cachedGates,
+            automations: cachedAutomations,
             errorMessage: nil
         )
     }
@@ -486,7 +554,7 @@ public actor OrcaBridge {
         )
 
         let (statusOut, unstagedOut, stagedOut) = await (statusRes, unstagedRes, stagedRes)
-        if statusOut.exitCode != 0 {
+        if statusOut.exitCode != 0 && !statusOut.wasTruncated {
             return OrcaWorktreeDiffSnapshot(
                 worktreePath: trimmedPath,
                 branch: branch,
@@ -822,9 +890,12 @@ public actor OrcaBridge {
         return actionPhrases.contains { lower.contains($0) }
     }
 
-    /// Strips ANSI codes, ASCII divider walls (`────`), and CLI status-bar chrome from raw terminal tail lines.
+    private static let terminalEscapeRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "\u{001B}\\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\\\)|\u{001B}\\[[0-9;?]*[ -/]*[@-~]|\u{001B}[@-Z\\\\-_]"
+    )
+
+    /// Strips ANSI CSI/OSC escape codes, ASCII divider walls (`────`), and CLI status-bar chrome from raw terminal tail lines.
     public static func cleanTerminalTail(_ lines: [String]) -> String {
-        let ansiPattern = "\u{001B}\\[[0-9;?]*[ -/]*[@-~]"
         let boxChars = CharacterSet(charactersIn: "─━═┌┐└┘├┤┬┴┼╭╮╰╯│┃┆┇┈┉┄┅-=~_ ")
         let chromeSnippets = [
             "press ctrl+c",
@@ -840,7 +911,13 @@ public actor OrcaBridge {
 
         for raw in lines {
             let noCR = raw.replacingOccurrences(of: "\r", with: "")
-            let stripped = noCR.replacingOccurrences(of: ansiPattern, with: "", options: .regularExpression)
+            let stripped: String
+            if let regex = terminalEscapeRegex {
+                let range = NSRange(location: 0, length: (noCR as NSString).length)
+                stripped = regex.stringByReplacingMatches(in: noCR, range: range, withTemplate: "")
+            } else {
+                stripped = noCR
+            }
             let trimmed = stripped.trimmingCharacters(in: .whitespaces)
 
             if trimmed.isEmpty {
@@ -862,7 +939,11 @@ public actor OrcaBridge {
                 continue
             }
 
-            result.append(stripped.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression))
+            var lineOut = stripped
+            while let last = lineOut.last, last.isWhitespace {
+                lineOut.removeLast()
+            }
+            result.append(lineOut)
             previousBlank = false
         }
 
@@ -1138,68 +1219,148 @@ public actor OrcaBridge {
 
     private static let timedOutExitCode: Int32 = -2
 
+    private typealias ProcessOutput = (exitCode: Int32, stdout: String, wasTruncated: Bool)
+
     private func runProcess(
         executable: String,
         arguments: [String],
         timeoutSeconds: Double? = nil,
         maxOutputBytes: Int? = nil
-    ) async -> (exitCode: Int32, stdout: String) {
+    ) async -> ProcessOutput {
         let effectiveTimeout = timeoutSeconds ?? self.commandTimeoutSeconds
-        return await withCheckedContinuation { continuation in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = arguments
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
 
-            var env = ProcessInfo.processInfo.environment
-            if env["PATH"] == nil {
-                env["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
-            }
-            process.environment = env
+        var env = ProcessInfo.processInfo.environment
+        if env["PATH"] == nil {
+            env["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+        }
+        process.environment = env
 
-            let outPipe = Pipe()
-            process.standardOutput = outPipe
-            process.standardError = FileHandle.nullDevice
+        let outPipe = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = outPipe
+        process.standardError = FileHandle.nullDevice
 
-            let box = ProcessResumeBox(continuation)
+        let lifecycle = ProcessLifecycleGuard(process: process, reader: outPipe.fileHandleForReading)
 
-            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-            timer.schedule(deadline: .now() + effectiveTimeout)
-            timer.setEventHandler {
-                if process.isRunning {
-                    process.terminate()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let box = ProcessResumeBox(continuation)
+
+                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                timer.schedule(deadline: .now() + effectiveTimeout)
+                timer.setEventHandler {
+                    lifecycle.terminateAndClosePipe(escalateToKill: true)
+                    box.resumeOnce(code: Self.timedOutExitCode, output: "", wasTruncated: false)
                 }
-                box.resumeOnce(code: Self.timedOutExitCode, output: "")
-            }
-            timer.resume()
+                timer.resume()
 
-            do {
-                try process.run()
-                try? outPipe.fileHandleForWriting.close()
-                // Drain stdout concurrently with optional byte cap so multi-MB diffs never bloat RAM.
-                DispatchQueue.global(qos: .utility).async {
-                    let reader = outPipe.fileHandleForReading
-                    var collected = Data()
-                    if let cap = maxOutputBytes {
-                        while collected.count < cap {
-                            let chunk = reader.readData(ofLength: min(32_768, cap - collected.count))
-                            if chunk.isEmpty { break }
-                            collected.append(chunk)
-                        }
-                        if collected.count >= cap && process.isRunning {
-                            process.terminate()
-                        }
-                    } else {
-                        collected = reader.readDataToEndOfFile()
+                do {
+                    try process.run()
+                    try? outPipe.fileHandleForWriting.close()
+                    if lifecycle.didCancelEarly {
+                        timer.cancel()
+                        lifecycle.terminateAndClosePipe(escalateToKill: true)
+                        box.resumeOnce(code: Self.timedOutExitCode, output: "", wasTruncated: false)
+                        return
                     }
-                    try? reader.close()
-                    process.waitUntilExit()
+                    // Drain stdout concurrently with optional byte cap so multi-MB diffs never bloat RAM.
+                    DispatchQueue.global(qos: .utility).async {
+                        let reader = outPipe.fileHandleForReading
+                        var collected = Data()
+                        var wasTruncated = false
+                        if let cap = maxOutputBytes {
+                            while collected.count < cap {
+                                let chunk = (try? reader.read(upToCount: min(32_768, cap - collected.count))) ?? Data()
+                                if chunk.isEmpty { break }
+                                collected.append(chunk)
+                            }
+                            if collected.count >= cap {
+                                wasTruncated = true
+                                lifecycle.terminateAndClosePipe(escalateToKill: true)
+                            }
+                        } else {
+                            collected = (try? reader.readToEnd()) ?? Data()
+                        }
+                        lifecycle.closeReader()
+                        if !lifecycle.wasTerminated {
+                            process.waitUntilExit()
+                        }
+                        timer.cancel()
+                        let output = String(decoding: collected, as: UTF8.self)
+                        let code: Int32 = lifecycle.wasTerminated && !wasTruncated
+                            ? Self.timedOutExitCode
+                            : (process.isRunning ? 0 : process.terminationStatus)
+                        box.resumeOnce(code: code, output: output, wasTruncated: wasTruncated)
+                    }
+                } catch {
                     timer.cancel()
-                    let output = String(decoding: collected, as: UTF8.self)
-                    box.resumeOnce(code: process.terminationStatus, output: output)
+                    lifecycle.closeReader()
+                    box.resumeOnce(code: -1, output: "", wasTruncated: false)
                 }
-            } catch {
-                timer.cancel()
-                box.resumeOnce(code: -1, output: "")
+            }
+        } onCancel: {
+            lifecycle.terminateAndClosePipe(escalateToKill: true)
+        }
+    }
+}
+
+private final class ProcessLifecycleGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private let process: Process
+    private let reader: FileHandle
+    private var readerClosed = false
+    private var terminated = false
+
+    init(process: Process, reader: FileHandle) {
+        self.process = process
+        self.reader = reader
+    }
+
+    var didCancelEarly: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return terminated
+    }
+
+    var wasTerminated: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return terminated
+    }
+
+    func closeReader() {
+        lock.lock()
+        let shouldClose = !readerClosed
+        readerClosed = true
+        lock.unlock()
+        if shouldClose {
+            try? reader.close()
+        }
+    }
+
+    func terminateAndClosePipe(escalateToKill: Bool) {
+        lock.lock()
+        let firstTerminate = !terminated
+        terminated = true
+        let shouldClose = !readerClosed
+        readerClosed = true
+        let pid = process.isRunning ? process.processIdentifier : 0
+        lock.unlock()
+
+        if shouldClose {
+            try? reader.close()
+        }
+        if firstTerminate && pid > 0 {
+            process.terminate()
+            if escalateToKill {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) { [process] in
+                    if process.isRunning {
+                        kill(pid, SIGKILL)
+                    }
+                }
             }
         }
     }
@@ -1208,13 +1369,13 @@ public actor OrcaBridge {
 private final class ProcessResumeBox: @unchecked Sendable {
     private let lock = NSLock()
     private var finished = false
-    private let continuation: CheckedContinuation<(exitCode: Int32, stdout: String), Never>
+    private let continuation: CheckedContinuation<(exitCode: Int32, stdout: String, wasTruncated: Bool), Never>
 
-    init(_ continuation: CheckedContinuation<(exitCode: Int32, stdout: String), Never>) {
+    init(_ continuation: CheckedContinuation<(exitCode: Int32, stdout: String, wasTruncated: Bool), Never>) {
         self.continuation = continuation
     }
 
-    func resumeOnce(code: Int32, output: String) {
+    func resumeOnce(code: Int32, output: String, wasTruncated: Bool) {
         lock.lock()
         guard !finished else {
             lock.unlock()
@@ -1222,6 +1383,6 @@ private final class ProcessResumeBox: @unchecked Sendable {
         }
         finished = true
         lock.unlock()
-        continuation.resume(returning: (code, output))
+        continuation.resume(returning: (code, output, wasTruncated))
     }
 }

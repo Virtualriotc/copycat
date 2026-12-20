@@ -168,6 +168,7 @@ public actor OutboxEngine {
     }
 
     public func enqueue(
+        id: String = UUID().uuidString,
         threadId: String,
         source: SourceKind,
         targetLabel: String,
@@ -178,6 +179,7 @@ public actor OutboxEngine {
     ) async throws -> OutboxAction {
         let now = Date()
         let action = OutboxAction(
+            id: id,
             threadId: threadId,
             source: source,
             targetLabel: targetLabel,
