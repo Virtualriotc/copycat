@@ -4336,6 +4336,11 @@ public final class WorkspaceController {
         feedbackErrorMessage = nil
         lastSubmittedFeedbackURL = nil
         lastSubmittedFeedbackLabel = ""
+        if let raw = configuredFeedbackRelayURL()?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let url = URL(string: raw),
+           FeedbackClient.isTrustedRelayURL(url) {
+            feedbackRoute = .relay(url)
+        }
         withAnimation(DreamMotion.modalEnter) {
             isFeedbackModalOpen = true
         }

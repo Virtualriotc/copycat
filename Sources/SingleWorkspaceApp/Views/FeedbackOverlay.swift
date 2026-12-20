@@ -159,12 +159,21 @@ struct FeedbackOverlay: View {
                                 .foregroundStyle(p.danger)
                                 .lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            Button("Open in Browser ↗") {
-                                controller.openFeedbackInBrowserFallback()
+                            if controller.feedbackRoute.isPrivate {
+                                Button("Retry") {
+                                    Task { await controller.submitFeedback() }
+                                }
+                                .font(DreamFont.sans(11.5, weight: .medium))
+                                .foregroundStyle(p.accentText)
+                                .buttonStyle(DreamPressButtonStyle())
+                            } else {
+                                Button("Open Public Issue ↗") {
+                                    controller.openFeedbackInBrowserFallback()
+                                }
+                                .font(DreamFont.sans(11.5, weight: .medium))
+                                .foregroundStyle(p.accentText)
+                                .buttonStyle(DreamPressButtonStyle())
                             }
-                            .font(DreamFont.sans(11.5, weight: .medium))
-                            .foregroundStyle(p.accentText)
-                            .buttonStyle(DreamPressButtonStyle())
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
@@ -188,14 +197,32 @@ struct FeedbackOverlay: View {
                                 }
                             }
                             .buttonStyle(DreamPressButtonStyle())
+                        } else if !controller.lastSubmittedFeedbackLabel.isEmpty {
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(p.success)
+                                Text(controller.lastSubmittedFeedbackLabel)
+                                    .font(DreamFont.sans(12, weight: .medium))
+                                    .foregroundStyle(p.dim)
+                            }
+                        } else if controller.feedbackRoute.isPrivate {
+                            HStack(spacing: 5) {
+                                Image(systemName: "lock.shield")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(p.faint)
+                                Text("No GitHub account needed")
+                                    .font(DreamFont.sans(11.5))
+                                    .foregroundStyle(p.faint)
+                            }
                         } else {
-                            Button("Open in Browser ↗") {
+                            Button("Open Public Issue ↗") {
                                 controller.openFeedbackInBrowserFallback()
                             }
                             .font(DreamFont.sans(12))
                             .foregroundStyle(p.dim)
                             .buttonStyle(DreamPressButtonStyle())
-                            .help("Open as a pre-filled GitHub Issue in your browser")
+                            .help("Open as a pre-filled public GitHub Issue in your browser")
                         }
 
                         Spacer()

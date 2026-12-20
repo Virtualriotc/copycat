@@ -154,6 +154,8 @@ public enum FeedbackSubmitResult: Equatable, Sendable {
 /// 3. Pre-filled GitHub Issue URL fallback (always available, zero setup).
 public actor FeedbackClient {
     public static let repoSlug = AppUpdater.repoSlug
+    public static let clientHeaderName = "X-Copycat-Client"
+    public static let clientHeaderValue = "copycat-macos"
     private static let ghCandidates = [
         "/opt/homebrew/bin/gh",
         "/usr/local/bin/gh",
@@ -295,37 +297,54 @@ public actor FeedbackClient {
 
     // MARK: - Private Delivery Implementations
 
-    private func submitViaRelay(url: URL, category: FeedbackCategory, title: String, body: String) async -> FeedbackSubmitResult {
-        guard Self.isTrustedRelayURL(url) else {
-            return .failed("Feedback relay URL must use HTTPS.")
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Copycat-Feedback/1.0", forHTTPHeaderField: "User-Agent")
+    public static func buildRelayRequest(
+        url: URL,
+        category: FeedbackCategory,
+        title: String,
+        body: String
+    ) -> URLRequest? {
+        guard isTrustedRelayURL(url) else { return nil }
         let payload: [String: Any] = [
             "category": category.rawValue,
             "title": title,
             "body": body
         ]
         guard let jsonData = try? JSONSerialization.data(withJSONObject: payload) else {
+            return nil
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Copycat-Feedback/1.1", forHTTPHeaderField: "User-Agent")
+        req.setValue(clientHeaderValue, forHTTPHeaderField: clientHeaderName)
+        req.httpBody = jsonData
+        return req
+    }
+
+    private func submitViaRelay(url: URL, category: FeedbackCategory, title: String, body: String) async -> FeedbackSubmitResult {
+        guard Self.isTrustedRelayURL(url) else {
+            return .failed("Feedback relay URL must use HTTPS.")
+        }
+        guard let req = Self.buildRelayRequest(url: url, category: category, title: title, body: body) else {
             return .failed("Could not encode feedback payload.")
         }
-        req.httpBody = jsonData
 
         do {
             let (data, response) = try await session.data(for: req)
             guard let http = response as? HTTPURLResponse else {
                 return .failed("Invalid response from feedback server.")
             }
+            if http.statusCode == 429 {
+                return .failed("Too many feedback notes sent recently — please try again in a few minutes.")
+            }
             guard (200..<300).contains(http.statusCode) else {
                 let errMsg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
                 return .failed(errMsg ?? "Feedback server returned HTTP \(http.statusCode).")
             }
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let issueURL = (obj?["url"] as? String).flatMap(SafeURL.httpURL(from:))
             let issueNum = obj?["number"] as? Int
-            return .submittedDirectly(issueURL: issueURL, issueNumber: issueNum, isPrivate: true)
+            // Never expose a private inbox URL to clients; only return the safe receipt number.
+            return .submittedDirectly(issueURL: nil, issueNumber: issueNum, isPrivate: true)
         } catch {
             return .failed("Couldn't reach feedback server: \(error.localizedDescription)")
         }

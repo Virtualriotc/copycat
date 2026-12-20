@@ -1,0 +1,11 @@
+name = "copycat-feedback-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# Native Cloudflare edge rate limiting (Free plan supported):
+# max 5 feedback submissions per 60 seconds per hashed IP.
+[[ratelimits]]
+name = "FEEDBACK_LIMITER"
+namespace_id = "1001"
+simple = { limit = 5, period = 60 }

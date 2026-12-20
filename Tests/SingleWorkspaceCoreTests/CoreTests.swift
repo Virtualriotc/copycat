@@ -1197,5 +1197,27 @@ struct CoreTests {
         #expect(FeedbackClient.isTrustedRelayURL(URL(string: "http://127.0.0.1:8787/feedback")!))
         #expect(!FeedbackClient.isTrustedRelayURL(URL(string: "http://insecure.example.com/feedback")!))
         #expect(!FeedbackClient.isTrustedRelayURL(URL(string: "file:///etc/passwd")!))
+
+        let relayURL = URL(string: "https://copycat-feedback-relay.example.workers.dev")!
+        let req = FeedbackClient.buildRelayRequest(
+            url: relayURL,
+            category: .idea,
+            title: "[Idea] Keyboard triage",
+            body: "Add custom shortcuts"
+        )
+        #expect(req?.httpMethod == "POST")
+        #expect(req?.value(forHTTPHeaderField: FeedbackClient.clientHeaderName) == FeedbackClient.clientHeaderValue)
+        #expect(req?.value(forHTTPHeaderField: "Content-Type") == "application/json")
+        #expect(FeedbackClient.buildRelayRequest(
+            url: URL(string: "http://insecure.example.com")!,
+            category: .bug,
+            title: "t",
+            body: "b"
+        ) == nil)
+
+        let privateRoute = FeedbackDeliveryRoute.relay(relayURL)
+        #expect(privateRoute.isPrivate)
+        #expect(privateRoute.submitButtonLabel == "Send Privately")
+        #expect(!FeedbackDeliveryRoute.githubWebFallback.isPrivate)
     }
 }
