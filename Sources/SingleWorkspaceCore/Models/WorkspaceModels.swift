@@ -749,6 +749,8 @@ public struct MessageItem: Identifiable, Equatable, Sendable {
     public let agentHarness: AgentHarness?
     public let body: String
     public let timestamp: Date
+    /// In-memory provenance flag (not persisted in SQLite): `true` ONLY when synthesized from a server-truncated chat preview.
+    public let isPreviewTruncated: Bool
 
     public init(
         id: String,
@@ -758,7 +760,8 @@ public struct MessageItem: Identifiable, Equatable, Sendable {
         isFromAgent: Bool = false,
         agentHarness: AgentHarness? = nil,
         body: String,
-        timestamp: Date
+        timestamp: Date,
+        isPreviewTruncated: Bool = false
     ) {
         self.id = id
         self.threadId = threadId
@@ -768,6 +771,7 @@ public struct MessageItem: Identifiable, Equatable, Sendable {
         self.agentHarness = agentHarness
         self.body = body
         self.timestamp = timestamp
+        self.isPreviewTruncated = isPreviewTruncated
     }
 }
 

@@ -413,7 +413,7 @@ public actor LocalDatabase {
                     detail: effective,
                     preserveHydratedMailBody: isUnchangedTimestamp && effective.summary.source == .outlook,
                     preserveLocalUserReplies: effective.summary.source == .teams || effective.summary.source == .outlook,
-                    preserveRicherTeamsHistory: isUnchangedTimestamp && effective.summary.source == .teams
+                    preserveRicherTeamsHistory: effective.summary.source == .teams
                 )
             }
 
@@ -576,28 +576,54 @@ public actor LocalDatabase {
             throw DatabaseError.executeFailed(String(cString: sqlite3_errmsg(db)))
         }
 
+        var preservedTeamsContext = false
         if !preserveHydratedMailBody {
             let existingMsgs = (preserveLocalUserReplies || preserveRicherTeamsHistory)
                 ? ((try? fetchMessages(db: db, threadId: s.id)) ?? [])
                 : []
+            let existingById: [String: MessageItem] = Dictionary(
+                existingMsgs.map { ($0.id, $0) },
+                uniquingKeysWith: { _, newer in newer }
+            )
             // Preserve older hydrated scrollback messages strictly older than the fetched window
-            // while always applying edits, deletions within the window, and sub-second replies!
+            // (capped to 30 messages for zero bloat) while always applying edits, deletions within
+            // the window, and sub-second replies. Also prevent a truncated 1-message preview upsert
+            // from overwriting a longer already-hydrated full Teams message body on restart.
             let incomingIds = Set(detail.messages.map(\.id))
             let minIncomingTs = detail.messages.map(\.timestamp).min()
             let olderPrefix: [MessageItem]
             if preserveRicherTeamsHistory, let minIncomingTs {
-                olderPrefix = existingMsgs.filter { !incomingIds.contains($0.id) && $0.timestamp < minIncomingTs }
+                let older = existingMsgs.filter { !incomingIds.contains($0.id) && $0.timestamp < minIncomingTs }
+                olderPrefix = Array(older.suffix(30))
+                if !olderPrefix.isEmpty { preservedTeamsContext = true }
             } else {
                 olderPrefix = []
             }
+            let resolvedIncoming: [MessageItem] = detail.messages.map { msg in
+                guard preserveRicherTeamsHistory,
+                      msg.isPreviewTruncated,
+                      let prev = existingById[msg.id],
+                      prev.body.count > msg.body.count else {
+                    return msg
+                }
+                preservedTeamsContext = true
+                return MessageItem(
+                    id: msg.id,
+                    threadId: msg.threadId,
+                    authorName: msg.authorName,
+                    isFromUser: msg.isFromUser,
+                    body: prev.body,
+                    timestamp: msg.timestamp
+                )
+            }
             let localReplies = preserveLocalUserReplies
-                ? Self.unmatchedLocalUserReplies(existing: existingMsgs, incoming: detail.messages)
+                ? Self.unmatchedLocalUserReplies(existing: existingMsgs, incoming: resolvedIncoming)
                 : []
             try deleteByThread(db: db, table: "messages", threadId: s.id)
             for msg in olderPrefix {
                 try insertMessage(db: db, msg: msg)
             }
-            for msg in detail.messages {
+            for msg in resolvedIncoming {
                 try insertMessage(db: db, msg: msg)
             }
             for reply in localReplies {
@@ -620,7 +646,11 @@ public actor LocalDatabase {
         }
 
         if !preserveHydratedMailBody {
-            try rebuildFTSRow(db: db, detail: detail)
+            if preservedTeamsContext {
+                try rebuildFTSForThread(db: db, threadId: s.id)
+            } else {
+                try rebuildFTSRow(db: db, detail: detail)
+            }
         }
     }
 

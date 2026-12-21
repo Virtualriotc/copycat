@@ -726,6 +726,15 @@ struct ThreadDetailView: View {
         let radius = p.cardRadius
 
         return LazyVStack(alignment: .leading, spacing: 10) {
+            if controller.isHydratingThread && thread.summary.source == .teams {
+                HStack(spacing: 6) {
+                    CopycatSpinner(size: 11)
+                    Text("Loading earlier messages…")
+                        .font(DreamFont.sans(11.5))
+                        .foregroundStyle(p.faint)
+                }
+                .padding(.bottom, 2)
+            }
             if turns.isEmpty {
                 Text("No messages loaded yet.")
                     .font(DreamFont.sans(13))

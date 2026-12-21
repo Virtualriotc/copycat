@@ -1444,12 +1444,333 @@ struct CoreTests {
             "topic": "Sync Test",
             "lastMessagePreview": [
                 "id": "1797745859768",
-                "createdDateTime": "2026-12-20T05:50:59.768Z"
+                "createdDateTime": "2026-12-20T05:50:59.768Z",
+                "from": ["user": ["id": "u2", "displayName": "Maya Lin"]],
+                "readableText": "Hey Alex, ready to ship?",
+                "readableTextTruncated": false
             ]
         ]
         let extracted = M365MCPClient.extractChatMeta(chat: rawChat, myUserId: "u1", myEmail: "me@acme.example.com")
         #expect(extracted.lastUpdatedDate == nil)
         #expect(extracted.lastMessagePreviewId == "1797745859768")
         #expect(extracted.lastMessagePreviewDate != nil)
+        #expect(extracted.lastMessagePreviewText == "Hey Alex, ready to ship?")
+        #expect(extracted.lastMessagePreviewAuthorId == "u2")
+        #expect(extracted.lastMessagePreviewAuthorName == "Maya Lin")
+        #expect(extracted.lastMessagePreviewIsDeleted == false)
+        #expect(extracted.lastMessagePreviewTruncated == false)
+    }
+
+    @Test func teamsChatListPreviewBuilderAndFallbackGuards() async throws {
+        let now = Date()
+
+        // 1. Direct chat preview builds a complete Needs-reply thread in 0 extra RPCs
+        let dmRaw: [String: Any] = [
+            "id": "19:dm-preview@thread.v2",
+            "chatType": "oneOnOne",
+            "members": [
+                ["userId": "me-1", "displayName": "Alex Chen", "email": "alex@acme.example.com"],
+                ["userId": "u2", "displayName": "Priya Patel", "email": "priya@acme.example.com"]
+            ],
+            "lastMessagePreview": [
+                "id": "m-100",
+                "createdDateTime": "2026-12-20T10:00:00Z",
+                "from": ["user": ["id": "u2", "displayName": "Priya Patel"]],
+                "readableText": "Can we review the API diff?"
+            ]
+        ]
+        let dmMeta = M365MCPClient.extractChatMeta(chat: dmRaw, myUserId: "me-1", myEmail: "alex@acme.example.com")
+        let dmThread = M365MCPClient.buildTeamsThreadFromPreview(meta: dmMeta, myUserId: "me-1", myDisplayName: "Alex Chen")
+        #expect(dmThread != nil)
+        #expect(dmThread?.summary.bucket == .needsYou)
+        #expect(dmThread?.summary.replyState == .needsYourReply)
+        #expect(dmThread?.summary.senderName == "Priya Patel")
+        #expect(dmThread?.messages.count == 1)
+        #expect(dmThread?.messages.first?.id == "teams-msg-m-100")
+
+        // 2. Self-replied preview with raw HTML body fallback routes to In progress (You replied)
+        let selfRaw: [String: Any] = [
+            "id": "19:self-reply@thread.v2",
+            "chatType": "oneOnOne",
+            "members": [
+                ["userId": "me-1", "displayName": "Alex Chen", "email": "alex@acme.example.com"],
+                ["userId": "u2", "displayName": "Priya Patel", "email": "priya@acme.example.com"]
+            ],
+            "lastMessagePreview": [
+                "id": "m-101",
+                "createdDateTime": "2026-12-20T10:05:00Z",
+                "from": ["user": ["id": "me-1", "displayName": "Alex Chen"]],
+                "body": ["contentType": "html", "content": "<p>On it <b>now</b>!</p>"]
+            ]
+        ]
+        let selfMeta = M365MCPClient.extractChatMeta(chat: selfRaw, myUserId: "me-1", myEmail: "alex@acme.example.com")
+        #expect(selfMeta.lastMessagePreviewText == "On it now!")
+        let selfThread = M365MCPClient.buildTeamsThreadFromPreview(meta: selfMeta, myUserId: "me-1", myDisplayName: "Alex Chen")
+        #expect(selfThread?.summary.bucket == .inProgress)
+        #expect(selfThread?.summary.replyState == .youReplied)
+        #expect(selfThread?.summary.isUnread == false)
+
+        // 3. Large group chat mentioning user surfaces to Needs reply with Mentioned badge
+        let mentionRaw: [String: Any] = [
+            "id": "19:big-group@thread.v2",
+            "chatType": "group",
+            "topic": "Platform Engineering",
+            "members": (0..<8).map { i in ["userId": "u\(i)", "displayName": "Member \(i)"] },
+            "lastMessagePreview": [
+                "id": "m-102",
+                "createdDateTime": "2026-12-20T10:10:00Z",
+                "from": ["user": ["id": "u3", "displayName": "Sam"]],
+                "readableText": "Alex can you double-check the release tag?"
+            ]
+        ]
+        let mentionMeta = M365MCPClient.extractChatMeta(chat: mentionRaw, myUserId: "me-1", myEmail: "alex@acme.example.com")
+        let mentionThread = M365MCPClient.buildTeamsThreadFromPreview(meta: mentionMeta, myUserId: "me-1", myDisplayName: "Alex Chen")
+        #expect(mentionThread?.summary.bucket == .needsYou)
+        #expect(mentionThread?.summary.priority == .high)
+        #expect(mentionThread?.summary.whyBadge == "Mentioned")
+
+        // 3b. Unread multi-person group chat whose latest message does NOT mention you must return nil
+        //     so full chat fetch checks earlier unread messages for @mentions/questions!
+        //     An already-read quiet group chat still succeeds directly from preview.
+        let unreadQuietGroupRaw: [String: Any] = [
+            "id": "19:unread-group@thread.v2",
+            "chatType": "group",
+            "topic": "Release Squad",
+            "members": (0..<8).map { i in ["userId": "u\(i)", "displayName": "Member \(i)"] },
+            "viewpoint": ["lastMessageReadDateTime": "2026-12-20T09:00:00Z"],
+            "lastMessagePreview": [
+                "id": "m-103",
+                "createdDateTime": "2026-12-20T10:15:00Z",
+                "from": ["user": ["id": "u3", "displayName": "Sam"]],
+                "readableText": "Thanks everyone!"
+            ]
+        ]
+        let unreadQuietGroupMeta = M365MCPClient.extractChatMeta(chat: unreadQuietGroupRaw, myUserId: "me-1", myEmail: "alex@acme.example.com")
+        #expect(M365MCPClient.buildTeamsThreadFromPreview(meta: unreadQuietGroupMeta, myUserId: "me-1", myDisplayName: "Alex Chen") == nil)
+
+        var readQuietGroupRaw = unreadQuietGroupRaw
+        readQuietGroupRaw["viewpoint"] = ["lastMessageReadDateTime": "2026-12-20T10:20:00Z"]
+        let readQuietGroupMeta = M365MCPClient.extractChatMeta(chat: readQuietGroupRaw, myUserId: "me-1", myEmail: "alex@acme.example.com")
+        #expect(M365MCPClient.buildTeamsThreadFromPreview(meta: readQuietGroupMeta, myUserId: "me-1", myDisplayName: "Alex Chen")?.summary.bucket == .hidden)
+
+        // 4. Deleted, omitted, system, and unattributed previews safely return nil (forcing full chat fetch)
+        let deletedMeta = M365MCPClient.extractChatMeta(chat: [
+            "id": "19:del@thread.v2",
+            "lastMessagePreview": [
+                "id": "m-del",
+                "createdDateTime": "2026-12-20T10:11:00Z",
+                "isDeleted": true,
+                "from": ["user": ["id": "u2", "displayName": "Priya"]],
+                "readableText": "Should be ignored"
+            ]
+        ], myUserId: "me-1", myEmail: "")
+        #expect(deletedMeta.lastMessagePreviewIsDeleted == true)
+        #expect(deletedMeta.lastMessagePreviewText == nil)
+        #expect(M365MCPClient.buildTeamsThreadFromPreview(meta: deletedMeta, myUserId: "me-1") == nil)
+
+        let omittedMeta = M365MCPClient.extractChatMeta(chat: [
+            "id": "19:omit@thread.v2",
+            "lastMessagePreview": [
+                "id": "m-omit",
+                "createdDateTime": "2026-12-20T10:12:00Z",
+                "from": ["user": ["id": "u2", "displayName": "Priya"]],
+                "previewTextOmitted": true
+            ]
+        ], myUserId: "me-1", myEmail: "")
+        #expect(omittedMeta.lastMessagePreviewTruncated == true)
+        #expect(M365MCPClient.buildTeamsThreadFromPreview(meta: omittedMeta, myUserId: "me-1") == nil)
+
+        let systemMeta = M365MCPClient.extractChatMeta(chat: [
+            "id": "19:sys@thread.v2",
+            "lastMessagePreview": [
+                "id": "m-sys",
+                "createdDateTime": "2026-12-20T10:13:00Z",
+                "messageType": "systemEventMessage",
+                "from": ["user": ["id": "u2", "displayName": "Priya"]],
+                "readableText": "Joined"
+            ]
+        ], myUserId: "me-1", myEmail: "")
+        #expect(M365MCPClient.buildTeamsThreadFromPreview(meta: systemMeta, myUserId: "me-1") == nil)
+
+        // 5. Argument-rejection detector matches schema errors ONLY — never auth, rate-limit, unknown-tool, or network errors
+        #expect(M365MCPClient.isUnsupportedPreviewArgumentError(M365MCPError.serverToolError("Unrecognized key(s) in object: 'includeLastMessagePreview'")) == true)
+        #expect(M365MCPClient.isUnsupportedPreviewArgumentError(M365MCPError.rpcFailed("HTTP 400: must NOT have additionalProperties")) == true)
+        #expect(M365MCPClient.isUnsupportedPreviewArgumentError(M365MCPError.rpcFailed("-32602 Invalid params")) == true)
+        #expect(M365MCPClient.isUnsupportedPreviewArgumentError(M365MCPError.rpcFailed("HTTP 401 Unauthorized")) == false)
+        #expect(M365MCPClient.isUnsupportedPreviewArgumentError(M365MCPError.rpcFailed("HTTP 429 Too Many Requests")) == false)
+        #expect(M365MCPClient.isUnsupportedPreviewArgumentError(M365MCPError.rpcFailed("HTTP 503: failed loading lastMessagePreview")) == false)
+        #expect(M365MCPClient.isUnsupportedPreviewArgumentError(M365MCPError.serverToolError("includeLastMessagePreview: upstream returned status 500")) == false)
+        #expect(M365MCPClient.isUnsupportedPreviewArgumentError(M365MCPError.serverToolError("Unknown tool: graphs__list_chats")) == false)
+        #expect(M365MCPClient.isUnsupportedPreviewArgumentError(M365MCPError.notSignedIn) == false)
+        #expect(M365MCPClient.isUnsupportedPreviewArgumentError(CancellationError()) == false)
+        #expect(M365MCPClient.isUnsupportedPreviewArgumentError(URLError(.timedOut)) == false)
+
+        // 6. Preview-backed cache skips 3-min rolling staleness sweeps when preview ID & text match,
+        //    but immediately refreshes on in-place edit or deletion of the latest message!
+        let pMeta = M365MCPClient.TeamsChatMeta(
+            chatId: "cp1",
+            chatType: "oneOnOne",
+            topic: nil,
+            displayTitle: "Priya",
+            memberCount: 2,
+            hasOtherMembers: true,
+            otherMemberEmails: ["priya@acme.example.com"],
+            lastReadDate: nil,
+            lastUpdatedDate: nil,
+            lastMessagePreviewId: "m-50",
+            lastMessagePreviewDate: now.addingTimeInterval(-600),
+            lastMessagePreviewText: "Original text"
+        )
+        let oldEntry = M365MCPClient.CachedTeamsChatEntry(
+            chatId: "cp1",
+            threadId: "teams-live-cp1",
+            lastMessageAt: now.addingTimeInterval(-600),
+            displayTitle: "Priya",
+            memberCount: 2,
+            lastRank: 0,
+            lastUpdatedDate: nil,
+            lastReadDate: nil,
+            lastPreviewId: "m-50",
+            lastPreviewDate: now.addingTimeInterval(-600),
+            lastPreviewText: "Original text",
+            isPreviewOnly: true,
+            fetchedAt: now.addingTimeInterval(-900)
+        )
+        let quietWithPreview = M365MCPClient.selectTeamsChatsToRefresh(
+            orderedMetas: [pMeta],
+            cache: ["cp1": oldEntry],
+            lastSyncAt: now.addingTimeInterval(-60),
+            now: now
+        )
+        #expect(quietWithPreview.isEmpty)
+
+        let editedMeta = M365MCPClient.TeamsChatMeta(
+            chatId: "cp1",
+            chatType: "oneOnOne",
+            topic: nil,
+            displayTitle: "Priya",
+            memberCount: 2,
+            hasOtherMembers: true,
+            otherMemberEmails: ["priya@acme.example.com"],
+            lastReadDate: nil,
+            lastUpdatedDate: nil,
+            lastMessagePreviewId: "m-50",
+            lastMessagePreviewDate: now.addingTimeInterval(-600),
+            lastMessagePreviewText: "Edited text!"
+        )
+        let editedHit = M365MCPClient.selectTeamsChatsToRefresh(
+            orderedMetas: [editedMeta],
+            cache: ["cp1": oldEntry],
+            lastSyncAt: now.addingTimeInterval(-60),
+            now: now
+        )
+        #expect(editedHit == ["cp1"])
+
+        // 7. SQLite preserves hydrated scrollback AND full message body when a truncated 1-message preview arrives,
+        //    and also preserves older history when a newer 1-message preview arrives!
+        let db = try LocalDatabase(path: ":memory:")
+        let fullBody = String(repeating: "Detailed deployment checklist item. ", count: 15)
+        let olderMsg = MessageItem(
+            id: "teams-msg-1",
+            threadId: "teams-live-cp1",
+            authorName: "Priya",
+            isFromUser: false,
+            body: "Earlier context with secret-fts-token-42",
+            timestamp: now.addingTimeInterval(-120)
+        )
+        let hydratedLatest = MessageItem(
+            id: "teams-msg-2",
+            threadId: "teams-live-cp1",
+            authorName: "Priya",
+            isFromUser: false,
+            body: fullBody,
+            timestamp: now.addingTimeInterval(-60)
+        )
+        let hydratedThread = ThreadDetail(
+            summary: InboxRowSummary(
+                id: "teams-live-cp1",
+                source: .teams,
+                scope: .work,
+                bucket: .needsYou,
+                replyState: .needsYourReply,
+                priority: .high,
+                isUnread: true,
+                senderName: "Priya",
+                title: "Priya",
+                preview: String(fullBody.prefix(120)),
+                updatedAt: hydratedLatest.timestamp,
+                externalId: "cp1"
+            ),
+            whereLabel: "Direct chat on Microsoft Teams",
+            messages: [olderMsg, hydratedLatest]
+        )
+        try await db.upsertThreads([hydratedThread], preserveUserBucket: false, pruneSource: nil)
+
+        // Restart preview-only upsert with explicit `isPreviewTruncated: true` must NOT truncate stored full body or drop olderMsg
+        let truncatedPreviewMsg = MessageItem(
+            id: "teams-msg-2",
+            threadId: "teams-live-cp1",
+            authorName: "Priya",
+            isFromUser: false,
+            body: String(fullBody.prefix(199)) + "…",
+            timestamp: hydratedLatest.timestamp,
+            isPreviewTruncated: true
+        )
+        let previewRestartThread = ThreadDetail(
+            summary: hydratedThread.summary,
+            whereLabel: hydratedThread.whereLabel,
+            messages: [truncatedPreviewMsg]
+        )
+        try await db.upsertThreads([previewRestartThread], preserveUserBucket: true, pruneSource: .teams)
+        let afterPreviewRestart = try await db.fetchThreadDetail(id: "teams-live-cp1")
+        #expect(afterPreviewRestart?.messages.count == 2)
+        #expect(afterPreviewRestart?.messages.last?.body == fullBody)
+        let ftsMatches = try await db.searchFTS(query: "secret-fts-token-42", includePersonal: false)
+        #expect(ftsMatches.map(\.id).contains("teams-live-cp1"))
+
+        // Legitimate non-truncated shortened edit (even ending in ellipsis!) MUST apply cleanly & update FTS!
+        let editedShortMsg = MessageItem(
+            id: "teams-msg-2",
+            threadId: "teams-live-cp1",
+            authorName: "Priya",
+            isFromUser: false,
+            body: "Detailed deployment checklist… updated-fts-token-99",
+            timestamp: hydratedLatest.timestamp,
+            isPreviewTruncated: false
+        )
+        let editedShortThread = ThreadDetail(
+            summary: hydratedThread.summary,
+            whereLabel: hydratedThread.whereLabel,
+            messages: [editedShortMsg]
+        )
+        try await db.upsertThreads([editedShortThread], preserveUserBucket: true, pruneSource: .teams)
+        let afterShortEdit = try await db.fetchThreadDetail(id: "teams-live-cp1")
+        #expect(afterShortEdit?.messages.count == 2)
+        #expect(afterShortEdit?.messages.last?.body == "Detailed deployment checklist… updated-fts-token-99")
+        let editedFts = try await db.searchFTS(query: "updated-fts-token-99", includePersonal: false)
+        #expect(editedFts.map(\.id).contains("teams-live-cp1"))
+
+        // Brand-new message arriving via 1-message preview appends cleanly WITHOUT erasing hydrated scrollback
+        let brandNewPreviewMsg = MessageItem(
+            id: "teams-msg-3",
+            threadId: "teams-live-cp1",
+            authorName: "Priya",
+            isFromUser: false,
+            body: "One more thing!",
+            timestamp: now.addingTimeInterval(-10)
+        )
+        var newerSummary = hydratedThread.summary
+        newerSummary.updatedAt = brandNewPreviewMsg.timestamp
+        newerSummary.preview = "One more thing!"
+        let newerPreviewThread = ThreadDetail(
+            summary: newerSummary,
+            whereLabel: hydratedThread.whereLabel,
+            messages: [brandNewPreviewMsg]
+        )
+        try await db.upsertThreads([newerPreviewThread], preserveUserBucket: true, pruneSource: .teams)
+        let afterNewerPreview = try await db.fetchThreadDetail(id: "teams-live-cp1")
+        #expect(afterNewerPreview?.messages.count == 3)
+        #expect(afterNewerPreview?.messages.map(\.id) == ["teams-msg-1", "teams-msg-2", "teams-msg-3"])
+        #expect(afterNewerPreview?.messages[1].body == "Detailed deployment checklist… updated-fts-token-99")
     }
 }

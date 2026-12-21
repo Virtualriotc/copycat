@@ -445,6 +445,7 @@ public final class WorkspaceController {
     private var syncLoopTask: Task<Void, Never>?
     private var activeTerminalPollTask: Task<Void, Never>?
     private var threadHydrationTask: Task<Void, Never>?
+    private var threadHydrationGeneration: UInt64 = 0
     private var signInTask: Task<Void, Never>?
     private var paletteSearchTask: Task<Void, Never>?
     private var peopleSearchTask: Task<Void, Never>?
@@ -2040,7 +2041,14 @@ public final class WorkspaceController {
                 }
             } else {
                 isHydratingThread = true
+                threadHydrationGeneration &+= 1
+                let hydrationGen = threadHydrationGeneration
                 threadHydrationTask = Task { [weak self] in
+                    defer {
+                        if let self, self.openThreadId == id, self.threadHydrationGeneration == hydrationGen {
+                            self.isHydratingThread = false
+                        }
+                    }
                     try? await Task.sleep(nanoseconds: 120_000_000)
                     guard !Task.isCancelled, let self, self.openThreadId == id, self.m365SessionEpoch == sessionEpoch else { return }
                     if wasUnread && markingRead {
@@ -2078,18 +2086,29 @@ public final class WorkspaceController {
                             }
                         }
                     }
-                    if self.openThreadId == id {
-                        self.isHydratingThread = false
-                    }
                 }
             }
         } else if detail.summary.source == .teams, let extId = detail.summary.externalId, await m365MCP.isSignedIn() {
             guard openThreadId == id else { return }
             let sessionEpoch = m365SessionEpoch
+            let isPreviewOnly = detail.messages.count <= 1
+            let hasNewerActivity = lastTeamsHydrationAt[id].map { detail.summary.updatedAt > $0 } ?? true
             let recentlyHydrated = !forceLoad
+                && !isPreviewOnly
+                && !hasNewerActivity
                 && (lastTeamsHydrationAt[id].map { Date().timeIntervalSince($0) < 20 } ?? false)
             if !recentlyHydrated {
+                if isPreviewOnly {
+                    isHydratingThread = true
+                }
+                threadHydrationGeneration &+= 1
+                let hydrationGen = threadHydrationGeneration
                 threadHydrationTask = Task { [weak self] in
+                    defer {
+                        if let self, self.openThreadId == id, self.threadHydrationGeneration == hydrationGen {
+                            self.isHydratingThread = false
+                        }
+                    }
                     try? await Task.sleep(nanoseconds: 120_000_000)
                     guard !Task.isCancelled, let self, self.openThreadId == id, self.m365SessionEpoch == sessionEpoch else { return }
                     let freshMsgs: [MessageItem]?

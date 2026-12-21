@@ -325,6 +325,8 @@ public actor M365MCPClient {
         public let lastReadDate: Date?
         public let lastPreviewId: String?
         public let lastPreviewDate: Date?
+        public let lastPreviewText: String?
+        public let isPreviewOnly: Bool
         public let fetchedAt: Date
 
         public init(
@@ -338,6 +340,8 @@ public actor M365MCPClient {
             lastReadDate: Date?,
             lastPreviewId: String? = nil,
             lastPreviewDate: Date? = nil,
+            lastPreviewText: String? = nil,
+            isPreviewOnly: Bool = false,
             fetchedAt: Date
         ) {
             self.chatId = chatId
@@ -350,6 +354,8 @@ public actor M365MCPClient {
             self.lastReadDate = lastReadDate
             self.lastPreviewId = lastPreviewId
             self.lastPreviewDate = lastPreviewDate
+            self.lastPreviewText = lastPreviewText
+            self.isPreviewOnly = isPreviewOnly
             self.fetchedAt = fetchedAt
         }
     }
@@ -387,6 +393,8 @@ public actor M365MCPClient {
     private var dirtyChannelSeq: [String: UInt64] = [:]
     private var cachedChatEntries: [String: CachedTeamsChatEntry] = [:]
     private var lastTeamsSyncAt: Date?
+    private var chatListPreviewSupport: Bool?
+    private var chatListPreviewRetryAfter: Date?
     private var cachedTodayEvents: [CalendarEventSummary] = []
     private var lastEventsFetchAt: Date?
     private var consecutiveRateLimits: Int = 0
@@ -631,6 +639,8 @@ public actor M365MCPClient {
         dirtyChannelSeq = [:]
         cachedChatEntries = [:]
         lastTeamsSyncAt = nil
+        chatListPreviewSupport = nil
+        chatListPreviewRetryAfter = nil
         cachedTodayEvents = []
         lastEventsFetchAt = nil
         consecutiveRateLimits = 0
@@ -1520,8 +1530,15 @@ public actor M365MCPClient {
                 if let newId = meta.lastMessagePreviewId, newId != cached.lastPreviewId { return true }
                 if let newDate = meta.lastMessagePreviewDate {
                     if let oldDate = cached.lastPreviewDate {
-                        return abs(newDate.timeIntervalSince(oldDate)) > 0.001
+                        if abs(newDate.timeIntervalSince(oldDate)) > 0.001 { return true }
+                    } else {
+                        return true
                     }
+                }
+                if meta.lastMessagePreviewIsDeleted && cached.lastPreviewText != nil {
+                    return true
+                }
+                if let newText = meta.lastMessagePreviewText, newText != cached.lastPreviewText {
                     return true
                 }
                 return false
@@ -1558,12 +1575,17 @@ public actor M365MCPClient {
         }
 
         // Rolling staleness sweep: refresh up to `maxStaleRollPerTick` oldest cached chats (>= 3 min old)
-        // so even on a non-recency-ordered MCP server nothing stays stale, with zero burst load.
+        // when the server does not provide an exact `lastMessagePreview` ID, so nothing stays stale with zero burst load.
         let staleCandidates = orderedMetas
             .compactMap { meta -> (String, Date)? in
                 guard !refreshIds.contains(meta.chatId),
                       let cached = cache[meta.chatId],
                       now.timeIntervalSince(cached.fetchedAt) >= stalenessInterval else { return nil }
+                if meta.lastMessagePreviewId != nil,
+                   meta.lastMessagePreviewId == cached.lastPreviewId,
+                   !meta.lastMessagePreviewIsDeleted {
+                    return nil
+                }
                 return (meta.chatId, cached.fetchedAt)
             }
             .sorted { $0.1 < $1.1 }
@@ -1575,6 +1597,99 @@ public actor M365MCPClient {
         return refreshIds
     }
 
+    /// Detects MCP/schema/Graph argument rejection when probing opt-in `includeLastMessagePreview: true`.
+    /// Never matches auth (`401`/`403`), throttling (`429`), outages (`5xx`), or local cancellation/network errors.
+    public static func isUnsupportedPreviewArgumentError(_ error: Error) -> Bool {
+        if error is CancellationError || error is URLError { return false }
+        let message: String
+        switch error {
+        case M365MCPError.serverToolError(let m), M365MCPError.rpcFailed(let m):
+            message = m
+        default:
+            return false
+        }
+        let lower = message.lowercased()
+        if lower.contains("401") || lower.contains("403") || lower.contains("429")
+            || lower.contains("http 500") || lower.contains("http 502")
+            || lower.contains("http 503") || lower.contains("http 504")
+            || lower.contains("status 500") || lower.contains("status 502")
+            || lower.contains("status 503") || lower.contains("status 504")
+            || lower.contains("internal server error") || lower.contains("bad gateway")
+            || lower.contains("service unavailable") || lower.contains("temporarily unavailable")
+            || lower.contains("unauthorized") || lower.contains("forbidden")
+            || lower.contains("rate limit") || lower.contains("too many requests")
+            || lower.contains("timed out") || lower.contains("timeout")
+            || lower.contains("unknown tool") || lower.contains("tool not found")
+            || lower.contains("no such tool") || lower.contains("method not found") {
+            return false
+        }
+        let needles = [
+            "unrecognized key",
+            "unrecognized_keys",
+            "additionalproperties",
+            "additional properties",
+            "unknown argument",
+            "unknown parameter",
+            "unexpected property",
+            "unsupported property",
+            "unsupported parameter",
+            "unsupported argument",
+            "not allowed",
+            "invalid params",
+            "invalid_params",
+            "invalid argument",
+            "invalid_arguments",
+            "invalid $expand",
+            "schema validation",
+            "validation error",
+            "-32602",
+            "http 400"
+        ]
+        return needles.contains { lower.contains($0) }
+    }
+
+    /// Requests `graphs__list_chats` with opt-in `includeLastMessagePreview: true` when supported.
+    /// Automatically falls back to plain `["top": limit]` if the MCP server rejects unknown arguments,
+    /// re-probing every 15 minutes or on manual Refresh (`forceProbe`) so preview support auto-activates with zero restart.
+    private func fetchTeamsChatListPage(limit: Int, forceProbe: Bool) async throws -> [String: Any] {
+        let now = Date()
+        let shouldTryPreview: Bool = {
+            if forceProbe { return true }
+            if let supported = chatListPreviewSupport {
+                if supported { return true }
+                if let retryAfter = chatListPreviewRetryAfter, now >= retryAfter { return true }
+                return false
+            }
+            return true
+        }()
+
+        guard shouldTryPreview else {
+            return try await callM365(op: "graphs__list_chats", args: ["top": limit])
+        }
+
+        let gen = sessionGeneration
+        do {
+            let resp = try await callM365(
+                op: "graphs__list_chats",
+                args: ["top": limit, "includeLastMessagePreview": true]
+            )
+            if isSessionActive(gen: gen) {
+                chatListPreviewSupport = true
+                chatListPreviewRetryAfter = nil
+            }
+            return resp
+        } catch {
+            guard Self.isUnsupportedPreviewArgumentError(error) else {
+                throw error
+            }
+            if isSessionActive(gen: gen) {
+                chatListPreviewSupport = false
+                chatListPreviewRetryAfter = Date().addingTimeInterval(900)
+            }
+            return try await callM365(op: "graphs__list_chats", args: ["top": limit])
+        }
+    }
+
     private func syncTeamsChats(
         profile: M365UserProfile,
         limit: Int,
@@ -1582,7 +1697,7 @@ public actor M365MCPClient {
         activeChatId: String? = nil,
         expectedGen: UInt64
     ) async throws -> (threads: [ThreadDetail], preservedIds: Set<String>, missed: Int) {
-        let chatsResp = try await callM365(op: "graphs__list_chats", args: ["top": limit])
+        let chatsResp = try await fetchTeamsChatListPage(limit: limit, forceProbe: forceFull)
         guard isSessionActive(gen: expectedGen) else { throw M365MCPError.notSignedIn }
         let chatDicts = chatsResp["value"] as? [[String: Any]] ?? []
         guard !chatDicts.isEmpty else {
@@ -1616,8 +1731,38 @@ public actor M365MCPClient {
         var preservedIds = Set<String>()
         var toFetch: [(Int, TeamsChatMeta)] = []
         for (idx, meta) in orderedMetas {
-            if refreshIds.contains(meta.chatId) {
-                toFetch.append((idx, meta))
+            if refreshIds.contains(meta.chatId) || cachedChatEntries[meta.chatId] == nil {
+                let canUsePreviewOnly = !forceFull
+                    && activeChatId != meta.chatId
+                    && !dirtySet.contains(meta.chatId)
+                if canUsePreviewOnly,
+                   let previewThread = Self.buildTeamsThreadFromPreview(
+                    meta: meta,
+                    myUserId: profile.id,
+                    myDisplayName: profile.displayName
+                   ) {
+                    fetchedResults.append((idx, previewThread))
+                    preservedIds.remove(previewThread.id)
+                    if isSessionActive(gen: expectedGen) {
+                        cachedChatEntries[meta.chatId] = CachedTeamsChatEntry(
+                            chatId: meta.chatId,
+                            threadId: previewThread.id,
+                            lastMessageAt: previewThread.summary.updatedAt,
+                            displayTitle: meta.displayTitle,
+                            memberCount: meta.memberCount,
+                            lastRank: idx,
+                            lastUpdatedDate: meta.lastUpdatedDate,
+                            lastReadDate: meta.lastReadDate,
+                            lastPreviewId: meta.lastMessagePreviewId,
+                            lastPreviewDate: meta.lastMessagePreviewDate,
+                            lastPreviewText: meta.lastMessagePreviewText,
+                            isPreviewOnly: true,
+                            fetchedAt: now
+                        )
+                    }
+                } else {
+                    toFetch.append((idx, meta))
+                }
             } else if let cached = cachedChatEntries[meta.chatId] {
                 // Keep thread ID in preservedIds WITHOUT re-upserting a stale ThreadDetail over hydrated SQLite messages!
                 preservedIds.insert(cached.threadId)
@@ -1632,10 +1777,10 @@ public actor M365MCPClient {
                     lastReadDate: meta.lastReadDate,
                     lastPreviewId: meta.lastMessagePreviewId,
                     lastPreviewDate: meta.lastMessagePreviewDate,
+                    lastPreviewText: meta.lastMessagePreviewText ?? cached.lastPreviewText,
+                    isPreviewOnly: cached.isPreviewOnly,
                     fetchedAt: cached.fetchedAt
                 )
-            } else {
-                toFetch.append((idx, meta))
             }
         }
 
@@ -1711,6 +1856,8 @@ public actor M365MCPClient {
                     lastReadDate: chatMeta.lastReadDate,
                     lastPreviewId: chatMeta.lastMessagePreviewId,
                     lastPreviewDate: chatMeta.lastMessagePreviewDate,
+                    lastPreviewText: chatMeta.lastMessagePreviewText,
+                    isPreviewOnly: false,
                     fetchedAt: Date()
                 )
                 if let seq = dirtyChatSeq[chatMeta.chatId], seq <= fetchStartSeq {
@@ -1761,6 +1908,8 @@ public actor M365MCPClient {
                             lastReadDate: meta.lastReadDate,
                             lastPreviewId: meta.lastMessagePreviewId,
                             lastPreviewDate: meta.lastMessagePreviewDate,
+                            lastPreviewText: meta.lastMessagePreviewText,
+                            isPreviewOnly: false,
                             fetchedAt: Date()
                         )
                         if let seq = dirtyChatSeq[meta.chatId], seq <= fetchStartSeq {
@@ -2250,6 +2399,12 @@ public actor M365MCPClient {
         public let lastUpdatedDate: Date?
         public let lastMessagePreviewId: String?
         public let lastMessagePreviewDate: Date?
+        public let lastMessagePreviewText: String?
+        public let lastMessagePreviewAuthorId: String?
+        public let lastMessagePreviewAuthorName: String?
+        public let lastMessagePreviewMessageType: String?
+        public let lastMessagePreviewIsDeleted: Bool
+        public let lastMessagePreviewTruncated: Bool
         public let webUrl: String?
 
         public init(
@@ -2264,6 +2419,12 @@ public actor M365MCPClient {
             lastUpdatedDate: Date?,
             lastMessagePreviewId: String? = nil,
             lastMessagePreviewDate: Date? = nil,
+            lastMessagePreviewText: String? = nil,
+            lastMessagePreviewAuthorId: String? = nil,
+            lastMessagePreviewAuthorName: String? = nil,
+            lastMessagePreviewMessageType: String? = nil,
+            lastMessagePreviewIsDeleted: Bool = false,
+            lastMessagePreviewTruncated: Bool = false,
             webUrl: String? = nil
         ) {
             self.chatId = chatId
@@ -2277,6 +2438,12 @@ public actor M365MCPClient {
             self.lastUpdatedDate = lastUpdatedDate
             self.lastMessagePreviewId = lastMessagePreviewId
             self.lastMessagePreviewDate = lastMessagePreviewDate
+            self.lastMessagePreviewText = lastMessagePreviewText
+            self.lastMessagePreviewAuthorId = lastMessagePreviewAuthorId
+            self.lastMessagePreviewAuthorName = lastMessagePreviewAuthorName
+            self.lastMessagePreviewMessageType = lastMessagePreviewMessageType
+            self.lastMessagePreviewIsDeleted = lastMessagePreviewIsDeleted
+            self.lastMessagePreviewTruncated = lastMessagePreviewTruncated
             self.webUrl = webUrl
         }
     }
@@ -2319,6 +2486,36 @@ public actor M365MCPClient {
         let previewObj = chat["lastMessagePreview"] as? [String: Any]
         let lastMessagePreviewId = (previewObj?["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let lastMessagePreviewDate = parseISO8601(previewObj?["createdDateTime"] as? String)
+        let lastMessagePreviewIsDeleted = ((previewObj?["isDeleted"] as? Bool) == true)
+            || ((previewObj?["deletedDateTime"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        let lastMessagePreviewMessageType = (previewObj?["messageType"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let lastMessagePreviewTruncated = ((previewObj?["readableTextTruncated"] as? Bool) == true)
+            || ((previewObj?["previewTextOmitted"] as? Bool) == true)
+
+        let lastMessagePreviewText: String? = {
+            guard !lastMessagePreviewIsDeleted, let previewObj else { return nil }
+            if let readable = (previewObj["readableText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !readable.isEmpty {
+                return readable
+            }
+            if let body = previewObj["body"] as? [String: Any],
+               let content = body["content"] as? String {
+                let cleaned = Self.stripHTML(content)
+                if !cleaned.isEmpty { return cleaned }
+                if content.lowercased().contains("<img") { return "🖼 Shared an image" }
+            }
+            return nil
+        }()
+
+        let previewFromObj = previewObj?["from"] as? [String: Any]
+        let previewUserObj = previewFromObj?["user"] as? [String: Any]
+        let previewAppObj = previewFromObj?["application"] as? [String: Any]
+        let rawAuthorId = (previewUserObj?["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawAuthorName = ((previewUserObj?["displayName"] as? String)
+            ?? (previewAppObj?["displayName"] as? String)
+            ?? (previewObj?["from"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return TeamsChatMeta(
             chatId: chatId,
@@ -2332,7 +2529,97 @@ public actor M365MCPClient {
             lastUpdatedDate: lastUpdatedDate,
             lastMessagePreviewId: (lastMessagePreviewId?.isEmpty == false) ? lastMessagePreviewId : nil,
             lastMessagePreviewDate: lastMessagePreviewDate,
+            lastMessagePreviewText: lastMessagePreviewText,
+            lastMessagePreviewAuthorId: (rawAuthorId?.isEmpty == false) ? rawAuthorId : nil,
+            lastMessagePreviewAuthorName: (rawAuthorName?.isEmpty == false) ? rawAuthorName : nil,
+            lastMessagePreviewMessageType: (lastMessagePreviewMessageType?.isEmpty == false) ? lastMessagePreviewMessageType : nil,
+            lastMessagePreviewIsDeleted: lastMessagePreviewIsDeleted,
+            lastMessagePreviewTruncated: lastMessagePreviewTruncated,
             webUrl: webUrl
+        )
+    }
+
+    /// Synthesizes an instant 1-message Teams inbox row directly from `lastMessagePreview` returned by
+    /// `graphs__list_chats`, delegating classification to `buildTeamsThread` so zero routing rules diverge.
+    /// Returns `nil` for deleted/system/omitted/unattributed previews so caller falls back to full chat fetch.
+    public static func buildTeamsThreadFromPreview(
+        meta: TeamsChatMeta,
+        myUserId: String,
+        myDisplayName: String = ""
+    ) -> ThreadDetail? {
+        guard !meta.lastMessagePreviewIsDeleted,
+              let previewId = meta.lastMessagePreviewId, !previewId.isEmpty,
+              let previewDate = meta.lastMessagePreviewDate,
+              let previewText = meta.lastMessagePreviewText, !previewText.isEmpty else {
+            return nil
+        }
+        if let msgType = meta.lastMessagePreviewMessageType, !msgType.isEmpty, msgType != "message" {
+            return nil
+        }
+        guard meta.lastMessagePreviewAuthorId != nil || meta.lastMessagePreviewAuthorName != nil else {
+            return nil
+        }
+        var userObj: [String: Any] = [:]
+        if let authorId = meta.lastMessagePreviewAuthorId {
+            userObj["id"] = authorId
+        }
+        if let authorName = meta.lastMessagePreviewAuthorName {
+            userObj["displayName"] = authorName
+        }
+        let rawMsg: [String: Any] = [
+            "id": previewId,
+            "createdDateTime": Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(previewDate),
+            "messageType": "message",
+            "readableText": previewText,
+            "from": ["user": userObj]
+        ]
+        guard let thread = buildTeamsThread(
+            meta: meta,
+            rawMessages: [rawMsg],
+            myUserId: myUserId,
+            myDisplayName: myDisplayName
+        ) else {
+            return nil
+        }
+
+        // Preserve conversation-level @mention/question detection in multi-person chats:
+        // if an unread group/meeting burst's latest message didn't mention you or come from you,
+        // an earlier unread message in the burst might have — fall back to full chat fetch!
+        let isDirect = meta.chatType == "oneOnOne" || meta.memberCount <= 2
+        let isUnreadBurst = meta.lastReadDate.map { previewDate > $0.addingTimeInterval(2) } ?? true
+        if !isDirect && thread.summary.bucket != .needsYou && thread.summary.replyState != .youReplied && isUnreadBurst {
+            return nil
+        }
+
+        // Tag explicit truncation provenance so LocalDatabase only preserves longer hydrated bodies
+        // when the preview itself was truncated by the server (never blocking real user edits).
+        guard meta.lastMessagePreviewTruncated, let first = thread.messages.first else {
+            return thread
+        }
+        let tagged = MessageItem(
+            id: first.id,
+            threadId: first.threadId,
+            authorName: first.authorName,
+            isFromUser: first.isFromUser,
+            isFromAgent: first.isFromAgent,
+            agentHarness: first.agentHarness,
+            body: first.body,
+            timestamp: first.timestamp,
+            isPreviewTruncated: true
+        )
+        return ThreadDetail(
+            summary: thread.summary,
+            whereLabel: thread.whereLabel,
+            statusCallout: thread.statusCallout,
+            agentAskTitle: thread.agentAskTitle,
+            agentAskBody: thread.agentAskBody,
+            messages: [tagged],
+            steps: thread.steps,
+            draftRecipientLabel: thread.draftRecipientLabel,
+            draftedReply: thread.draftedReply,
+            optionsPrompt: thread.optionsPrompt,
+            options: thread.options,
+            rawTerminalTail: thread.rawTerminalTail
         )
     }
 
@@ -3087,7 +3374,7 @@ public actor M365MCPClient {
                 params: [
                     "protocolVersion": "2025-06-18",
                     "capabilities": [:],
-                    "clientInfo": ["name": "Copycat", "version": "0.4.4"]
+                    "clientInfo": ["name": "Copycat", "version": "0.4.5"]
                 ],
                 allowTransientRetry: true
             )
@@ -3317,7 +3604,7 @@ public actor M365MCPClient {
                     params: [
                         "protocolVersion": "2025-06-18",
                         "capabilities": [:],
-                        "clientInfo": ["name": "Copycat", "version": "0.4.4"]
+                        "clientInfo": ["name": "Copycat", "version": "0.4.5"]
                     ],
                     retriedAuth: true,
                     allowTransientRetry: true
@@ -3352,7 +3639,7 @@ public actor M365MCPClient {
                         params: [
                             "protocolVersion": "2025-06-18",
                             "capabilities": [:],
-                            "clientInfo": ["name": "Copycat", "version": "0.4.4"]
+                            "clientInfo": ["name": "Copycat", "version": "0.4.5"]
                         ],
                         retriedAuth: retriedAuth,
                         retriedSession: true,
